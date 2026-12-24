@@ -3,7 +3,7 @@ use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
-pub const DEFAULT_VOLUME_PERCENT: u8 = 80;
+pub const DEFAULT_VOLUME_PERCENT: u8 = 20;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -134,6 +134,7 @@ mod tests {
         let path = unique_temp_path("missing");
         let result = load_config(&path);
         assert_eq!(result.config, AppConfig::default());
+        assert_eq!(result.config.volume_percent, 20);
         assert!(result.warning.is_none());
     }
 
