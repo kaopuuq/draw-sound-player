@@ -8,10 +8,10 @@ use crate::detector::{
 };
 use crate::platform::{RunningApp, exe_names_equal};
 use crate::tools::{
-    DEFAULT_TOOL_NAME, ModifierKey, Shortcut, ShortcutKey, ShortcutWatcher, SwitchSoundSetting,
-    ToolPreset, delete_tool, validate_shortcut_assignment,
+    CaptureStepResult, DEFAULT_TOOL_NAME, Modifiers, Shortcut, ShortcutCapture, ShortcutKey,
+    ShortcutWatcher, SwitchSoundSetting, ToolPreset, delete_tool, validate_shortcut_assignment,
 };
-use crate::win_monitor::{WindowMonitor, list_running_apps, poll_shortcut_keys};
+use crate::win_monitor::{WindowMonitor, is_escape_down, list_running_apps, poll_shortcut_keys};
 use eframe::egui;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,6 +22,7 @@ use std::time::{Duration, Instant};
 
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const UI_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
+const UI_CAPTURE_REPAINT_INTERVAL: Duration = Duration::from_millis(16);
 
 // 落ち着いたダーク基調のカラーパレット（OBS やペイントソフトに馴染む低彩度スレート系）
 const COLOR_BG: egui::Color32 = egui::Color32::from_rgb(20, 22, 28);
@@ -84,6 +85,7 @@ struct SharedMonitorState {
     paused: bool,
     ignore_ui_cursor: bool,
     test_playing: bool,
+    capturing_shortcut: bool,
     modulation: ModulationSettings,
     tools: Vec<LoadedTool>,
     active_tool_index: usize,
@@ -105,6 +107,11 @@ pub fn run_gui() -> Result<(), eframe::Error> {
         Box::new(|cc| {
             install_japanese_font(&cc.egui_ctx);
             apply_dark_theme(&cc.egui_ctx);
+            cc.egui_ctx.options_mut(|opts| {
+                // キー入力設定時に Ctrl+Q で終了したり Ctrl+Num+ 等で UI 拡大率が変わるのを防ぐ
+                opts.zoom_with_keyboard = false;
+                opts.quit_shortcuts.clear();
+            });
             Ok(Box::new(DrawSoundApp::new()))
         }),
     )
@@ -115,7 +122,8 @@ struct DrawSoundApp {
     config_path: Option<PathBuf>,
     config: AppConfig,
     loaded_tools: Vec<LoadedTool>,
-    draft_shortcut_modifier: ModifierKey,
+    shortcut_capture: Option<ShortcutCapture>,
+    capture_preview_modifier: Option<String>,
     running_apps: Vec<RunningApp>,
     audio: Option<Arc<AudioHandle>>,
     shared: Arc<Mutex<SharedMonitorState>>,
@@ -196,6 +204,7 @@ impl DrawSoundApp {
             paused: false,
             ignore_ui_cursor: config.ignore_ui_cursor,
             test_playing: false,
+            capturing_shortcut: false,
             modulation,
             tools: loaded_tools.clone(),
             active_tool_index: active_idx,
@@ -213,18 +222,13 @@ impl DrawSoundApp {
             Some(error_messages.join("\n"))
         };
 
-        let draft_shortcut_modifier = config
-            .active_tool()
-            .shortcut
-            .map(|s| s.modifier)
-            .unwrap_or(ModifierKey::None);
-
         Self {
             active_tab: ActiveTab::Main,
             config_path,
             config,
             loaded_tools,
-            draft_shortcut_modifier,
+            shortcut_capture: None,
+            capture_preview_modifier: None,
             running_apps,
             audio,
             shared,
@@ -235,10 +239,64 @@ impl DrawSoundApp {
         }
     }
 
+    fn start_shortcut_capture(&mut self) {
+        let initial = poll_shortcut_keys(ShortcutKey::ALL);
+        let initial_escape = is_escape_down();
+        self.shortcut_capture = Some(ShortcutCapture::start(&initial, initial_escape));
+        self.capture_preview_modifier = None;
+        self.error_message = None;
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.capturing_shortcut = true;
+        }
+    }
+
+    fn stop_shortcut_capture(&mut self) {
+        self.shortcut_capture = None;
+        self.capture_preview_modifier = None;
+        if let Ok(mut guard) = self.shared.lock() {
+            guard.capturing_shortcut = false;
+        }
+    }
+
+    fn poll_shortcut_capture(&mut self, window_focused: bool) {
+        if self.shortcut_capture.is_none() {
+            return;
+        }
+        if !window_focused {
+            self.stop_shortcut_capture();
+            return;
+        }
+
+        let snap = poll_shortcut_keys(ShortcutKey::ALL);
+        let escape_down = is_escape_down();
+
+        let mods = Modifiers::from_flags(snap.ctrl, snap.alt, snap.shift);
+        self.capture_preview_modifier =
+            mods.format_prefix().map(|prefix| format!("{prefix} + ..."));
+
+        let result = self
+            .shortcut_capture
+            .as_mut()
+            .map(|c| c.poll(&snap, escape_down))
+            .unwrap_or(CaptureStepResult::Waiting);
+
+        match result {
+            CaptureStepResult::Waiting => {}
+            CaptureStepResult::Cancelled => {
+                self.stop_shortcut_capture();
+            }
+            CaptureStepResult::Captured(shortcut) => {
+                self.stop_shortcut_capture();
+                self.try_set_active_shortcut(Some(shortcut));
+            }
+        }
+    }
+
     fn switch_tab(&mut self, tab: ActiveTab) {
         if self.active_tab == tab {
             return;
         }
+        self.stop_shortcut_capture();
         let idx = self.config.active_tool_index;
         self.normalize_tool_name(idx);
         self.sync_tools_to_shared();
@@ -298,23 +356,14 @@ impl DrawSoundApp {
         }
     }
 
-    fn sync_draft_modifier_from_active(&mut self) {
-        self.draft_shortcut_modifier = self
-            .config
-            .active_tool()
-            .shortcut
-            .map(|s| s.modifier)
-            .unwrap_or(ModifierKey::None);
-    }
-
     fn select_active_tool(&mut self, new_idx: usize, paused: bool) {
         if new_idx >= self.loaded_tools.len() || new_idx == self.config.active_tool_index {
             return;
         }
+        self.stop_shortcut_capture();
         let prev_idx = self.config.active_tool_index;
         self.normalize_tool_name(prev_idx);
         self.config.active_tool_index = new_idx;
-        self.sync_draft_modifier_from_active();
         self.sync_tools_to_shared();
 
         if let Some(audio) = &self.audio {
@@ -330,6 +379,7 @@ impl DrawSoundApp {
     }
 
     fn add_tool(&mut self, paused: bool) {
+        self.stop_shortcut_capture();
         let prev_idx = self.config.active_tool_index;
         self.normalize_tool_name(prev_idx);
         let next_num = self.config.tools.len() + 1;
@@ -347,12 +397,12 @@ impl DrawSoundApp {
     }
 
     fn remove_active_tool(&mut self) {
+        self.stop_shortcut_capture();
         let delete_idx = self.config.active_tool_index;
         match delete_tool(&mut self.config.tools, delete_idx, delete_idx) {
             Ok(next_active) => {
                 self.loaded_tools.remove(delete_idx);
                 self.config.active_tool_index = next_active;
-                self.sync_draft_modifier_from_active();
                 self.sync_tools_to_shared();
                 if let Some(audio) = &self.audio {
                     audio.set_clip(Arc::clone(&self.loaded_tools[next_active].draw_clip));
@@ -367,6 +417,7 @@ impl DrawSoundApp {
     }
 
     fn pick_custom_draw_wav(&mut self) {
+        self.stop_shortcut_capture();
         let Some(path) = rfd::FileDialog::new()
             .set_title("描画音源（WAV / MP3）を選択")
             .add_filter("音声ファイル (WAV / MP3)", &["wav", "mp3"])
@@ -395,6 +446,7 @@ impl DrawSoundApp {
     }
 
     fn reset_active_draw_wav(&mut self) {
+        self.stop_shortcut_capture();
         let idx = self.config.active_tool_index;
         let clip = default_audio_clip();
         if let Some(audio) = &self.audio {
@@ -409,6 +461,7 @@ impl DrawSoundApp {
     }
 
     fn set_active_switch_sound(&mut self, setting: SwitchSoundSetting) {
+        self.stop_shortcut_capture();
         let idx = self.config.active_tool_index;
         let resolved = resolve_switch_sound(&setting);
         self.config.tools[idx].switch_sound = resolved.effective_setting;
@@ -420,6 +473,7 @@ impl DrawSoundApp {
     }
 
     fn pick_custom_switch_wav(&mut self) {
+        self.stop_shortcut_capture();
         let Some(path) = rfd::FileDialog::new()
             .set_title("切替効果音（WAV / MP3）を選択")
             .add_filter("音声ファイル (WAV / MP3)", &["wav", "mp3"])
@@ -436,11 +490,6 @@ impl DrawSoundApp {
             Ok(()) => {
                 self.config.tools[idx].shortcut = candidate;
                 self.loaded_tools[idx].preset = self.config.tools[idx].clone();
-                if let Some(sc) = candidate {
-                    self.draft_shortcut_modifier = sc.modifier;
-                } else {
-                    self.draft_shortcut_modifier = ModifierKey::None;
-                }
                 self.error_message = None;
                 self.sync_tools_to_shared();
                 self.persist_config();
@@ -985,8 +1034,10 @@ impl DrawSoundApp {
             subtle_divider(ui);
 
             // 1. ツール名
+            let is_capturing = self.shortcut_capture.is_some();
             form_field_label(ui, "ツール名");
-            let name_resp = ui.add(
+            let name_resp = ui.add_enabled(
+                !is_capturing,
                 egui::TextEdit::singleline(&mut self.config.tools[idx].name)
                     .id_salt(("tool_name_edit", idx))
                     .desired_width(f32::INFINITY),
@@ -1004,66 +1055,70 @@ impl DrawSoundApp {
 
             ui.add_space(4.0);
 
-            // 2. ショートカットキー（R10）
+            // 2. ショートカットキー（キー入力設定・R10）
             form_field_label(ui, "ショートカットキー");
             let current_shortcut = self.config.active_tool().shortcut;
-            let current_key = current_shortcut.map(|s| s.key);
-            let selected_mod = self.draft_shortcut_modifier;
-            let mut next_shortcut_req: Option<Option<Shortcut>> = None;
+            let (pill_text, pill_fill, pill_border, pill_text_color) = if is_capturing {
+                let text = match self.capture_preview_modifier.as_deref() {
+                    Some(prefix) => format!("{prefix}  （主キーを押してください / Escで中止）"),
+                    None => "設定したいキーを押してください…  （Escでキャンセル）".to_string(),
+                };
+                (text, COLOR_ACCENT_SOFT, COLOR_ACCENT, COLOR_ACCENT_TEXT)
+            } else if let Some(sc) = current_shortcut {
+                (
+                    sc.to_string(),
+                    COLOR_INSET_BG,
+                    COLOR_BORDER_STRONG,
+                    COLOR_TEXT_PRIMARY,
+                )
+            } else {
+                (
+                    "未設定".to_string(),
+                    COLOR_INSET_BG,
+                    COLOR_BORDER,
+                    COLOR_TEXT_MUTED,
+                )
+            };
+
+            egui::Frame::new()
+                .fill(pill_fill)
+                .stroke(egui::Stroke::new(1.0, pill_border))
+                .corner_radius(egui::CornerRadius::same(6))
+                .inner_margin(egui::Margin::symmetric(10, 6))
+                .show(ui, |ui| {
+                    ui.set_width(ui.available_width());
+                    let mut rich = egui::RichText::new(pill_text)
+                        .size(12.5)
+                        .color(pill_text_color);
+                    if is_capturing || current_shortcut.is_some() {
+                        rich = rich.strong();
+                    }
+                    ui.add(egui::Label::new(rich).truncate());
+                });
 
             ui.horizontal(|ui| {
-                egui::ComboBox::from_id_salt("tool_shortcut_mod")
-                    .width(84.0)
-                    .selected_text(selected_mod.label())
-                    .show_ui(ui, |ui| {
-                        for &m in ModifierKey::ALL {
-                            if ui.selectable_label(selected_mod == m, m.label()).clicked() {
-                                if let Some(key) = current_key {
-                                    next_shortcut_req = Some(Some(Shortcut { modifier: m, key }));
-                                } else {
-                                    self.draft_shortcut_modifier = m;
-                                }
-                            }
+                if is_capturing {
+                    if ui.add(secondary_compact_button("キャンセル")).clicked() {
+                        self.stop_shortcut_capture();
+                    }
+                } else {
+                    if ui.button("キーを入力して設定").clicked() {
+                        if let Some(focused_id) = ui.ctx().memory(|m| m.focused()) {
+                            ui.ctx().memory_mut(|m| m.surrender_focus(focused_id));
                         }
-                    });
-
-                ui.label(egui::RichText::new("+").color(COLOR_TEXT_MUTED));
-
-                let key_text = current_key.map(|k| k.label()).unwrap_or("なし");
-                egui::ComboBox::from_id_salt("tool_shortcut_key")
-                    .width(96.0)
-                    .selected_text(key_text)
-                    .show_ui(ui, |ui| {
-                        if ui.selectable_label(current_key.is_none(), "なし").clicked() {
-                            next_shortcut_req = Some(None);
-                        }
-                        for &k in ShortcutKey::ALL {
-                            if ui
-                                .selectable_label(current_key == Some(k), k.label())
-                                .clicked()
-                            {
-                                next_shortcut_req = Some(Some(Shortcut {
-                                    modifier: self.draft_shortcut_modifier,
-                                    key: k,
-                                }));
-                            }
-                        }
-                    });
-
-                if current_shortcut.is_some()
-                    && ui.add(secondary_compact_button("クリア")).clicked()
-                {
-                    next_shortcut_req = Some(None);
+                        self.start_shortcut_capture();
+                    }
+                    if current_shortcut.is_some()
+                        && ui.add(secondary_compact_button("クリア")).clicked()
+                    {
+                        self.try_set_active_shortcut(None);
+                    }
                 }
             });
 
-            if let Some(candidate) = next_shortcut_req {
-                self.try_set_active_shortcut(candidate);
-            }
-
             ui.label(
                 egui::RichText::new(
-                    "対象ソフトが最前面のとき、登録したキーでツールを切り替えられます。",
+                    "対象ソフトが最前面のとき、登録したキーで切り替えられます（A〜Z / 0〜9 / テンキー Num0〜Num9・Num/・Num*・Num-・Num+・Num. / F1〜F12、Ctrl / Alt / Shift の複数組み合わせ対応）。",
                 )
                 .size(11.5)
                 .color(COLOR_TEXT_MUTED),
@@ -1228,7 +1283,15 @@ impl Drop for DrawSoundApp {
 
 impl eframe::App for DrawSoundApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        ui.ctx().request_repaint_after(UI_REPAINT_INTERVAL);
+        let window_focused = ui.ctx().input(|i| i.focused);
+        self.poll_shortcut_capture(window_focused);
+
+        let repaint_interval = if self.shortcut_capture.is_some() {
+            UI_CAPTURE_REPAINT_INTERVAL
+        } else {
+            UI_REPAINT_INTERVAL
+        };
+        ui.ctx().request_repaint_after(repaint_interval);
 
         if let Some(audio) = &self.audio
             && let Some(err) = audio.take_stream_error()
@@ -1257,10 +1320,10 @@ impl eframe::App for DrawSoundApp {
         if let Some(new_idx) = shortcut_switched_to
             && new_idx < self.config.tools.len()
         {
+            self.stop_shortcut_capture();
             let prev_idx = self.config.active_tool_index;
             self.normalize_tool_name(prev_idx);
             self.config.active_tool_index = new_idx;
-            self.sync_draft_modifier_from_active();
             self.sync_tools_to_shared();
             self.persist_config();
         }
@@ -1600,6 +1663,7 @@ fn spawn_monitor_thread(
                 paused,
                 ignore_ui_cursor,
                 test_playing,
+                capturing_shortcut,
                 modulation,
                 tools_snapshot,
                 active_tool_index,
@@ -1611,6 +1675,7 @@ fn spawn_monitor_thread(
                         g.paused,
                         g.ignore_ui_cursor,
                         g.test_playing,
+                        g.capturing_shortcut,
                         g.modulation,
                         g.tools.clone(),
                         g.active_tool_index,
@@ -1621,6 +1686,7 @@ fn spawn_monitor_thread(
                         None,
                         false,
                         true,
+                        false,
                         false,
                         ModulationSettings::default(),
                         Vec::new(),
@@ -1652,7 +1718,7 @@ fn spawn_monitor_thread(
                 .collect();
             let key_snapshot = poll_shortcut_keys(&watched_keys);
             if let Some(new_idx) = shortcut_watcher.detect_triggered(
-                snapshot.target_is_foreground,
+                snapshot.target_is_foreground && !capturing_shortcut,
                 paused,
                 &presets,
                 active_tool_index,

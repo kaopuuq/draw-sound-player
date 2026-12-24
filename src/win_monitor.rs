@@ -10,7 +10,7 @@ use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_MENU, VK_SHIFT,
+    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, EnumWindows, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
@@ -49,6 +49,10 @@ pub fn list_running_apps() -> Vec<RunningApp> {
         let _ = EnumWindows(Some(enum_windows_collect), LPARAM(ptr));
     }
     normalize_running_apps(raw, current_process_exe_name().as_deref())
+}
+
+pub fn is_escape_down() -> bool {
+    is_vk_down(VK_ESCAPE.0)
 }
 
 pub fn poll_shortcut_keys(watched_keys: &[ShortcutKey]) -> KeyPressSnapshot {

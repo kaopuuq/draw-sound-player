@@ -174,7 +174,7 @@ pub fn save_config(path: &Path, config: &AppConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tools::{ModifierKey, Shortcut, ShortcutKey, SwitchSoundSetting};
+    use crate::tools::{Modifiers, Shortcut, ShortcutKey, SwitchSoundSetting};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_path(label: &str) -> PathBuf {
@@ -223,7 +223,7 @@ mod tests {
                     name: "Gペン".to_string(),
                     custom_wav_path: Some(PathBuf::from("C:/sounds/gpen.wav")),
                     shortcut: Some(Shortcut {
-                        modifier: ModifierKey::None,
+                        modifier: Modifiers::NONE,
                         key: ShortcutKey::P,
                     }),
                     switch_sound: SwitchSoundSetting::Default,
@@ -232,7 +232,7 @@ mod tests {
                     name: "水彩".to_string(),
                     custom_wav_path: Some(PathBuf::from("C:/sounds/watercolor.wav")),
                     shortcut: Some(Shortcut {
-                        modifier: ModifierKey::Ctrl,
+                        modifier: Modifiers::from_flags(true, false, true),
                         key: ShortcutKey::B,
                     }),
                     switch_sound: SwitchSoundSetting::Custom(PathBuf::from("C:/sounds/swish.wav")),

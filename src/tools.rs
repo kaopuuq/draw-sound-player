@@ -5,33 +5,113 @@ use std::path::PathBuf;
 
 pub const DEFAULT_TOOL_NAME: &str = "標準ツール";
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
-pub enum ModifierKey {
-    #[default]
-    None,
-    Ctrl,
-    Alt,
-    Shift,
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
+pub struct Modifiers {
+    #[serde(default)]
+    pub ctrl: bool,
+    #[serde(default)]
+    pub alt: bool,
+    #[serde(default)]
+    pub shift: bool,
 }
 
-impl ModifierKey {
-    pub const ALL: &'static [Self] = &[Self::None, Self::Ctrl, Self::Alt, Self::Shift];
+impl Modifiers {
+    pub const NONE: Self = Self {
+        ctrl: false,
+        alt: false,
+        shift: false,
+    };
+    pub const CTRL: Self = Self {
+        ctrl: true,
+        alt: false,
+        shift: false,
+    };
+    pub const ALT: Self = Self {
+        ctrl: false,
+        alt: true,
+        shift: false,
+    };
+    pub const SHIFT: Self = Self {
+        ctrl: false,
+        alt: false,
+        shift: true,
+    };
 
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::None => "なし",
-            Self::Ctrl => "Ctrl",
-            Self::Alt => "Alt",
-            Self::Shift => "Shift",
-        }
+    pub const fn from_flags(ctrl: bool, alt: bool, shift: bool) -> Self {
+        Self { ctrl, alt, shift }
     }
 
-    pub fn matches(self, ctrl: bool, alt: bool, shift: bool) -> bool {
-        match self {
-            Self::None => !ctrl && !alt && !shift,
-            Self::Ctrl => ctrl && !alt && !shift,
-            Self::Alt => !ctrl && alt && !shift,
-            Self::Shift => !ctrl && !alt && shift,
+    pub const fn is_empty(self) -> bool {
+        !self.ctrl && !self.alt && !self.shift
+    }
+
+    pub const fn matches(self, ctrl: bool, alt: bool, shift: bool) -> bool {
+        self.ctrl == ctrl && self.alt == alt && self.shift == shift
+    }
+
+    pub fn format_prefix(self) -> Option<String> {
+        if self.is_empty() {
+            return None;
+        }
+        let mut parts = Vec::with_capacity(3);
+        if self.ctrl {
+            parts.push("Ctrl");
+        }
+        if self.alt {
+            parts.push("Alt");
+        }
+        if self.shift {
+            parts.push("Shift");
+        }
+        Some(parts.join("+"))
+    }
+}
+
+impl fmt::Display for Modifiers {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.format_prefix() {
+            Some(prefix) => f.write_str(&prefix),
+            None => f.write_str("なし"),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Modifiers {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        #[derive(Deserialize)]
+        enum LegacyModifier {
+            None,
+            Ctrl,
+            Alt,
+            Shift,
+        }
+
+        #[derive(Deserialize)]
+        struct ModifiersStruct {
+            #[serde(default)]
+            ctrl: bool,
+            #[serde(default)]
+            alt: bool,
+            #[serde(default)]
+            shift: bool,
+        }
+
+        #[derive(Deserialize)]
+        #[serde(untagged)]
+        enum ModifiersRepr {
+            Legacy(LegacyModifier),
+            Flags(ModifiersStruct),
+        }
+
+        match ModifiersRepr::deserialize(deserializer)? {
+            ModifiersRepr::Legacy(LegacyModifier::None) => Ok(Self::NONE),
+            ModifiersRepr::Legacy(LegacyModifier::Ctrl) => Ok(Self::CTRL),
+            ModifiersRepr::Legacy(LegacyModifier::Alt) => Ok(Self::ALT),
+            ModifiersRepr::Legacy(LegacyModifier::Shift) => Ok(Self::SHIFT),
+            ModifiersRepr::Flags(f) => Ok(Self::from_flags(f.ctrl, f.alt, f.shift)),
         }
     }
 }
@@ -84,6 +164,11 @@ pub enum ShortcutKey {
     Num7,
     Num8,
     Num9,
+    NumDivide,
+    NumMultiply,
+    NumSubtract,
+    NumAdd,
+    NumDecimal,
     F1,
     F2,
     F3,
@@ -146,6 +231,11 @@ impl ShortcutKey {
         Self::Num7,
         Self::Num8,
         Self::Num9,
+        Self::NumDivide,
+        Self::NumMultiply,
+        Self::NumSubtract,
+        Self::NumAdd,
+        Self::NumDecimal,
         Self::F1,
         Self::F2,
         Self::F3,
@@ -208,6 +298,11 @@ impl ShortcutKey {
             Self::Num7 => "Num7",
             Self::Num8 => "Num8",
             Self::Num9 => "Num9",
+            Self::NumDivide => "Num/",
+            Self::NumMultiply => "Num*",
+            Self::NumSubtract => "Num-",
+            Self::NumAdd => "Num+",
+            Self::NumDecimal => "Num.",
             Self::F1 => "F1",
             Self::F2 => "F2",
             Self::F3 => "F3",
@@ -271,6 +366,11 @@ impl ShortcutKey {
             Self::Num7 => 0x67,
             Self::Num8 => 0x68,
             Self::Num9 => 0x69,
+            Self::NumDivide => 0x6F,
+            Self::NumMultiply => 0x6A,
+            Self::NumSubtract => 0x6D,
+            Self::NumAdd => 0x6B,
+            Self::NumDecimal => 0x6E,
             Self::F1 => 0x70,
             Self::F2 => 0x71,
             Self::F3 => 0x72,
@@ -290,15 +390,15 @@ impl ShortcutKey {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct Shortcut {
     #[serde(default)]
-    pub modifier: ModifierKey,
+    pub modifier: Modifiers,
     pub key: ShortcutKey,
 }
 
 impl fmt::Display for Shortcut {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self.modifier {
-            ModifierKey::None => write!(f, "{}", self.key.label()),
-            other => write!(f, "{}+{}", other.label(), self.key.label()),
+        match self.modifier.format_prefix() {
+            Some(prefix) => write!(f, "{prefix}+{}", self.key.label()),
+            None => write!(f, "{}", self.key.label()),
         }
     }
 }
@@ -474,6 +574,51 @@ impl ShortcutWatcher {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CaptureStepResult {
+    Waiting,
+    Cancelled,
+    Captured(Shortcut),
+}
+
+#[derive(Debug, Clone)]
+pub struct ShortcutCapture {
+    prev_pressed: HashSet<ShortcutKey>,
+    prev_escape: bool,
+}
+
+impl ShortcutCapture {
+    pub fn start(initial_snapshot: &KeyPressSnapshot, initial_escape: bool) -> Self {
+        Self {
+            prev_pressed: initial_snapshot.pressed_keys.iter().copied().collect(),
+            prev_escape: initial_escape,
+        }
+    }
+
+    pub fn poll(&mut self, snapshot: &KeyPressSnapshot, escape_down: bool) -> CaptureStepResult {
+        let current_pressed: HashSet<ShortcutKey> = snapshot.pressed_keys.iter().copied().collect();
+
+        let result = if escape_down && !self.prev_escape {
+            CaptureStepResult::Cancelled
+        } else if let Some(&new_key) = snapshot
+            .pressed_keys
+            .iter()
+            .find(|k| !self.prev_pressed.contains(k))
+        {
+            CaptureStepResult::Captured(Shortcut {
+                modifier: Modifiers::from_flags(snapshot.ctrl, snapshot.alt, snapshot.shift),
+                key: new_key,
+            })
+        } else {
+            CaptureStepResult::Waiting
+        };
+
+        self.prev_pressed = current_pressed;
+        self.prev_escape = escape_down;
+        result
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -490,7 +635,7 @@ mod tests {
     #[test]
     fn duplicate_shortcut_assignment_is_rejected() {
         let sc = Shortcut {
-            modifier: ModifierKey::None,
+            modifier: Modifiers::NONE,
             key: ShortcutKey::P,
         };
         let tools = vec![tool("Gペン", Some(sc)), tool("水彩", None)];
@@ -502,6 +647,14 @@ mod tests {
         // 自分自身への同じキー設定や解除は許可される
         assert!(validate_shortcut_assignment(&tools, 0, Some(sc)).is_ok());
         assert!(validate_shortcut_assignment(&tools, 0, None).is_ok());
+
+        // 複数修飾キーの組み合わせは単一修飾キーとは別ショートカットとして許可される
+        let ctrl_shift_p = Shortcut {
+            modifier: Modifiers::from_flags(true, false, true),
+            key: ShortcutKey::P,
+        };
+        assert!(validate_shortcut_assignment(&tools, 1, Some(ctrl_shift_p)).is_ok());
+        assert_eq!(ctrl_shift_p.to_string(), "Ctrl+Shift+P");
     }
 
     #[test]
@@ -531,7 +684,7 @@ mod tests {
         );
 
         let sc = Shortcut {
-            modifier: ModifierKey::Ctrl,
+            modifier: Modifiers::CTRL,
             key: ShortcutKey::B,
         };
         let cleaned = sanitize_tools(vec![tool("A", Some(sc)), tool("  ", Some(sc))], None);
@@ -546,20 +699,45 @@ mod tests {
             tool(
                 "Gペン",
                 Some(Shortcut {
-                    modifier: ModifierKey::None,
+                    modifier: Modifiers::NONE,
                     key: ShortcutKey::P,
                 }),
             ),
             tool(
                 "水彩",
                 Some(Shortcut {
-                    modifier: ModifierKey::Ctrl,
+                    modifier: Modifiers::CTRL,
+                    key: ShortcutKey::P,
+                }),
+            ),
+            tool(
+                "エアブラシ",
+                Some(Shortcut {
+                    modifier: Modifiers::from_flags(true, false, true),
                     key: ShortcutKey::P,
                 }),
             ),
         ];
 
         let mut watcher = ShortcutWatcher::new();
+
+        // Ctrl+Shift+P を押すとエアブラシ(2)へ切り替わる（P や Ctrl+P に誤爆しない）
+        let ctrl_shift_p = KeyPressSnapshot {
+            ctrl: true,
+            alt: false,
+            shift: true,
+            pressed_keys: vec![ShortcutKey::P],
+        };
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 0, &ctrl_shift_p),
+            Some(2)
+        );
+
+        let empty = KeyPressSnapshot::default();
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 2, &empty),
+            None
+        );
 
         // Ctrl+P を押すと水彩(1)へ切り替わる（単体 P の Gペンには誤爆しない）
         let ctrl_p = KeyPressSnapshot {
@@ -569,7 +747,7 @@ mod tests {
             pressed_keys: vec![ShortcutKey::P],
         };
         assert_eq!(
-            watcher.detect_triggered(true, false, &tools, 0, &ctrl_p),
+            watcher.detect_triggered(true, false, &tools, 2, &ctrl_p),
             Some(1)
         );
 
@@ -580,7 +758,6 @@ mod tests {
         );
 
         // 離して再度 Ctrl+P を押しても、すでに選択中(1)なら None（効果音も鳴らさない）
-        let empty = KeyPressSnapshot::default();
         assert_eq!(
             watcher.detect_triggered(true, false, &tools, 1, &empty),
             None
@@ -640,13 +817,23 @@ mod tests {
         assert_eq!(ShortcutKey::Num0.vk_code(), 0x60);
         assert_eq!(ShortcutKey::Num1.vk_code(), 0x61);
         assert_eq!(ShortcutKey::Num9.vk_code(), 0x69);
+        assert_eq!(ShortcutKey::NumDivide.vk_code(), 0x6F);
+        assert_eq!(ShortcutKey::NumMultiply.vk_code(), 0x6A);
+        assert_eq!(ShortcutKey::NumSubtract.vk_code(), 0x6D);
+        assert_eq!(ShortcutKey::NumAdd.vk_code(), 0x6B);
+        assert_eq!(ShortcutKey::NumDecimal.vk_code(), 0x6E);
+        assert_eq!(ShortcutKey::NumDivide.label(), "Num/");
+        assert_eq!(ShortcutKey::NumMultiply.label(), "Num*");
+        assert_eq!(ShortcutKey::NumSubtract.label(), "Num-");
+        assert_eq!(ShortcutKey::NumAdd.label(), "Num+");
+        assert_eq!(ShortcutKey::NumDecimal.label(), "Num.");
 
         let top_1 = Shortcut {
-            modifier: ModifierKey::None,
+            modifier: Modifiers::NONE,
             key: ShortcutKey::Digit1,
         };
         let num_1 = Shortcut {
-            modifier: ModifierKey::None,
+            modifier: Modifiers::NONE,
             key: ShortcutKey::Num1,
         };
         let tools = vec![
@@ -686,5 +873,105 @@ mod tests {
             watcher.detect_triggered(true, false, &tools, 1, &top1_press),
             Some(0)
         );
+    }
+
+    #[test]
+    fn shortcut_capture_handles_initial_held_keys_multiple_modifiers_numpad_and_cancel() {
+        // キャプチャ開始時点ですでに押されているキーは無視する
+        let held = KeyPressSnapshot {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            pressed_keys: vec![ShortcutKey::P],
+        };
+        let mut capture = ShortcutCapture::start(&held, false);
+        assert_eq!(capture.poll(&held, false), CaptureStepResult::Waiting);
+
+        // 修飾キー単体（複数含む）では確定せず待機を続ける
+        let ctrl_shift_only = KeyPressSnapshot {
+            ctrl: true,
+            alt: false,
+            shift: true,
+            pressed_keys: Vec::new(),
+        };
+        assert_eq!(
+            capture.poll(&ctrl_shift_only, false),
+            CaptureStepResult::Waiting
+        );
+
+        // 複数修飾キー同時押し + 主キー（Ctrl+Shift+Num+）がそのまま確定する
+        let multi_mod = KeyPressSnapshot {
+            ctrl: true,
+            alt: false,
+            shift: true,
+            pressed_keys: vec![ShortcutKey::NumAdd],
+        };
+        assert_eq!(
+            capture.poll(&multi_mod, false),
+            CaptureStepResult::Captured(Shortcut {
+                modifier: Modifiers::from_flags(true, false, true),
+                key: ShortcutKey::NumAdd,
+            })
+        );
+
+        // 3修飾キー（Ctrl+Alt+Shift+F1）も確定する
+        let mut capture_all = ShortcutCapture::start(&KeyPressSnapshot::default(), false);
+        let triple_mod = KeyPressSnapshot {
+            ctrl: true,
+            alt: true,
+            shift: true,
+            pressed_keys: vec![ShortcutKey::F1],
+        };
+        assert_eq!(
+            capture_all.poll(&triple_mod, false),
+            CaptureStepResult::Captured(Shortcut {
+                modifier: Modifiers::from_flags(true, true, true),
+                key: ShortcutKey::F1,
+            })
+        );
+
+        // 単体キー（Num/）もそのまま確定する
+        let mut capture2 = ShortcutCapture::start(&KeyPressSnapshot::default(), false);
+        let num_div = KeyPressSnapshot {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            pressed_keys: vec![ShortcutKey::NumDivide],
+        };
+        assert_eq!(
+            capture2.poll(&num_div, false),
+            CaptureStepResult::Captured(Shortcut {
+                modifier: Modifiers::NONE,
+                key: ShortcutKey::NumDivide,
+            })
+        );
+
+        // Esc 押下でキャンセルされる
+        let mut capture3 = ShortcutCapture::start(&KeyPressSnapshot::default(), false);
+        assert_eq!(
+            capture3.poll(&KeyPressSnapshot::default(), true),
+            CaptureStepResult::Cancelled
+        );
+    }
+
+    #[test]
+    fn legacy_single_modifier_json_deserializes_to_modifiers_flags() {
+        let legacy: Shortcut =
+            serde_json::from_str(r#"{"modifier":"Ctrl","key":"P"}"#).expect("legacy ctrl");
+        assert_eq!(legacy.modifier, Modifiers::CTRL);
+        assert_eq!(legacy.key, ShortcutKey::P);
+
+        let legacy_none: Shortcut =
+            serde_json::from_str(r#"{"modifier":"None","key":"Num1"}"#).expect("legacy none");
+        assert_eq!(legacy_none.modifier, Modifiers::NONE);
+
+        let multi = Shortcut {
+            modifier: Modifiers::from_flags(true, true, true),
+            key: ShortcutKey::NumAdd,
+        };
+        let json = serde_json::to_string(&multi).expect("serialize multi");
+        let roundtrip: Shortcut = serde_json::from_str(&json).expect("deserialize multi");
+        assert_eq!(roundtrip, multi);
+        assert_eq!(roundtrip.to_string(), "Ctrl+Alt+Shift+Num+");
     }
 }
