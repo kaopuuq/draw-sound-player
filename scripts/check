@@ -12,6 +12,7 @@ project_checks() {
   run "フォーマット" cargo fmt --all -- --check
   run "型チェック" cargo check --all-targets
   run "lint" cargo clippy --all-targets -- -D warnings
+  run "Windows型チェック・lint" cargo clippy --target x86_64-pc-windows-gnu --all-targets -- -D warnings
   run "テスト" cargo test
 }
 

@@ -1,0 +1,352 @@
+use hound::{SampleFormat, WavReader};
+use std::fmt;
+use std::fs;
+use std::io::{Cursor, ErrorKind};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+pub const DEFAULT_WAV_BYTES: &[u8] = include_bytes!("../assets/default_draw.wav");
+
+#[derive(Debug, Clone)]
+pub struct AudioClip {
+    samples: Vec<f32>,
+    channels: u16,
+    sample_rate: u32,
+}
+
+impl AudioClip {
+    pub fn from_interleaved(
+        samples: Vec<f32>,
+        channels: u16,
+        sample_rate: u32,
+    ) -> Result<Self, AudioLoadError> {
+        if channels == 0 || sample_rate == 0 {
+            return Err(AudioLoadError::InvalidWav(
+                "チャンネル数またはサンプルレートが 0 です".to_string(),
+            ));
+        }
+        let ch = usize::from(channels);
+        if samples.len() < ch {
+            return Err(AudioLoadError::EmptyAudio);
+        }
+        let usable_len = (samples.len() / ch) * ch;
+        let mut trimmed = samples;
+        trimmed.truncate(usable_len);
+        Ok(Self {
+            samples: trimmed,
+            channels,
+            sample_rate,
+        })
+    }
+
+    pub fn channels(&self) -> u16 {
+        self.channels
+    }
+
+    pub fn sample_rate(&self) -> u32 {
+        self.sample_rate
+    }
+
+    pub fn frame_count(&self) -> usize {
+        self.samples.len() / usize::from(self.channels)
+    }
+
+    pub fn stereo_frame(&self, frame_index: usize) -> (f32, f32) {
+        let ch = usize::from(self.channels);
+        let idx = (frame_index % self.frame_count()) * ch;
+        if ch == 1 {
+            let s = self.samples[idx];
+            (s, s)
+        } else {
+            (self.samples[idx], self.samples[idx + 1])
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AudioLoadError {
+    FileNotFound(PathBuf),
+    NotWavExtension(PathBuf),
+    Io(String),
+    InvalidWav(String),
+    UnsupportedFormat(String),
+    EmptyAudio,
+}
+
+impl fmt::Display for AudioLoadError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::FileNotFound(path) => {
+                write!(f, "音源ファイルが見つかりません: {}", path.display())
+            }
+            Self::NotWavExtension(path) => {
+                write!(f, "WAV 形式（.wav）のみ対応しています: {}", path.display())
+            }
+            Self::Io(msg) => write!(f, "音源ファイルを読み込めませんでした: {msg}"),
+            Self::InvalidWav(msg) => write!(f, "WAV ファイルの読み込みに失敗しました: {msg}"),
+            Self::UnsupportedFormat(msg) => {
+                write!(f, "非対応の WAV 形式です: {msg}")
+            }
+            Self::EmptyAudio => write!(f, "音声データが空の WAV ファイルです"),
+        }
+    }
+}
+
+impl std::error::Error for AudioLoadError {}
+
+pub fn default_audio_clip() -> Arc<AudioClip> {
+    Arc::new(
+        load_wav_from_bytes(DEFAULT_WAV_BYTES)
+            .expect("bundled default_draw.wav must be a valid WAV asset"),
+    )
+}
+
+pub fn load_wav_from_path(path: &Path) -> Result<AudioClip, AudioLoadError> {
+    let is_wav_ext = path
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
+    if !is_wav_ext {
+        return Err(AudioLoadError::NotWavExtension(path.to_path_buf()));
+    }
+
+    let bytes = fs::read(path).map_err(|err| {
+        if err.kind() == ErrorKind::NotFound {
+            AudioLoadError::FileNotFound(path.to_path_buf())
+        } else {
+            AudioLoadError::Io(err.to_string())
+        }
+    })?;
+
+    load_wav_from_bytes(&bytes)
+}
+
+pub fn load_wav_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
+    let mut reader = WavReader::new(Cursor::new(bytes))
+        .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))?;
+    let spec = reader.spec();
+
+    if spec.channels == 0 || spec.sample_rate == 0 {
+        return Err(AudioLoadError::InvalidWav(
+            "チャンネル数またはサンプルレートが不正です".to_string(),
+        ));
+    }
+
+    let samples: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
+        (SampleFormat::Int, 8) => reader
+            .samples::<i8>()
+            .map(|s| {
+                s.map(|v| (f32::from(v) / 128.0).clamp(-1.0, 1.0))
+                    .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        (SampleFormat::Int, 16) => reader
+            .samples::<i16>()
+            .map(|s| {
+                s.map(|v| (f32::from(v) / 32_768.0).clamp(-1.0, 1.0))
+                    .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        (SampleFormat::Int, 24) => reader
+            .samples::<i32>()
+            .map(|s| {
+                s.map(|v| (v as f32 / 8_388_608.0).clamp(-1.0, 1.0))
+                    .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        (SampleFormat::Int, 32) => reader
+            .samples::<i32>()
+            .map(|s| {
+                s.map(|v| (v as f32 / 2_147_483_648.0).clamp(-1.0, 1.0))
+                    .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        (SampleFormat::Float, 32) => reader
+            .samples::<f32>()
+            .map(|s| {
+                s.map(|v| {
+                    if v.is_finite() {
+                        v.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    }
+                })
+                .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))
+            })
+            .collect::<Result<Vec<_>, _>>()?,
+        (fmt, bits) => {
+            return Err(AudioLoadError::UnsupportedFormat(format!(
+                "{fmt:?} / {bits}bit"
+            )));
+        }
+    };
+
+    AudioClip::from_interleaved(samples, spec.channels, spec.sample_rate)
+}
+
+#[derive(Debug, Clone)]
+pub struct ResolvedAudio {
+    pub clip: Arc<AudioClip>,
+    pub active_custom_path: Option<PathBuf>,
+    pub error_message: Option<String>,
+    pub fell_back_to_default: bool,
+}
+
+pub fn resolve_audio_source(custom_path: Option<&Path>) -> ResolvedAudio {
+    match custom_path {
+        None => ResolvedAudio {
+            clip: default_audio_clip(),
+            active_custom_path: None,
+            error_message: None,
+            fell_back_to_default: false,
+        },
+        Some(path) => match load_wav_from_path(path) {
+            Ok(clip) => ResolvedAudio {
+                clip: Arc::new(clip),
+                active_custom_path: Some(path.to_path_buf()),
+                error_message: None,
+                fell_back_to_default: false,
+            },
+            Err(err) => ResolvedAudio {
+                clip: default_audio_clip(),
+                active_custom_path: None,
+                error_message: Some(format!("{err}。標準音源に戻しました。")),
+                fell_back_to_default: true,
+            },
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hound::{WavSpec, WavWriter};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn unique_temp_file(name: &str) -> PathBuf {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("system time")
+            .as_nanos();
+        std::env::temp_dir().join(format!("draw-sound-player-{nanos}-{name}"))
+    }
+
+    fn write_test_wav_i16(path: &Path, channels: u16, sample_rate: u32, samples: &[i16]) {
+        let spec = WavSpec {
+            channels,
+            sample_rate,
+            bits_per_sample: 16,
+            sample_format: SampleFormat::Int,
+        };
+        let mut writer = WavWriter::create(path, spec).expect("create wav");
+        for &s in samples {
+            writer.write_sample(s).expect("write sample");
+        }
+        writer.finalize().expect("finalize wav");
+    }
+
+    #[test]
+    fn bundled_default_wav_loads_successfully() {
+        let clip = default_audio_clip();
+        assert_eq!(clip.channels(), 1);
+        assert_eq!(clip.sample_rate(), 44_100);
+        assert!(clip.frame_count() > 44_100);
+    }
+
+    #[test]
+    fn valid_custom_wav_is_loaded_and_normalized() {
+        let path = unique_temp_file("valid.wav");
+        write_test_wav_i16(&path, 2, 48_000, &[16_384, -16_384, 0, 32_767]);
+
+        let resolved = resolve_audio_source(Some(&path));
+        assert!(!resolved.fell_back_to_default);
+        assert!(resolved.error_message.is_none());
+        assert_eq!(resolved.active_custom_path.as_deref(), Some(path.as_path()));
+        assert_eq!(resolved.clip.channels(), 2);
+        assert_eq!(resolved.clip.sample_rate(), 48_000);
+        assert_eq!(resolved.clip.frame_count(), 2);
+
+        let (l0, r0) = resolved.clip.stereo_frame(0);
+        assert!((l0 - 0.5).abs() < 1e-4);
+        assert!((r0 + 0.5).abs() < 1e-4);
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn missing_custom_wav_falls_back_to_default_with_error() {
+        let path = unique_temp_file("missing.wav");
+        let resolved = resolve_audio_source(Some(&path));
+        assert!(resolved.fell_back_to_default);
+        assert!(resolved.active_custom_path.is_none());
+        assert!(resolved.error_message.is_some());
+        assert!(resolved.clip.frame_count() > 0);
+    }
+
+    #[test]
+    fn non_wav_extension_is_rejected_and_falls_back_to_default() {
+        let path = unique_temp_file("audio.mp3");
+        fs::write(&path, b"not a wav").expect("write");
+
+        let resolved = resolve_audio_source(Some(&path));
+        assert!(resolved.fell_back_to_default);
+        assert!(resolved.active_custom_path.is_none());
+        assert!(
+            resolved
+                .error_message
+                .as_deref()
+                .is_some_and(|m| m.contains("WAV"))
+        );
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn corrupted_wav_falls_back_to_default_with_error() {
+        let path = unique_temp_file("corrupt.wav");
+        fs::write(&path, b"RIFFbroken_header").expect("write");
+
+        let resolved = resolve_audio_source(Some(&path));
+        assert!(resolved.fell_back_to_default);
+        assert!(resolved.active_custom_path.is_none());
+        assert!(resolved.error_message.is_some());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn empty_wav_falls_back_to_default_with_error() {
+        let path = unique_temp_file("empty.wav");
+        write_test_wav_i16(&path, 1, 44_100, &[]);
+
+        let resolved = resolve_audio_source(Some(&path));
+        assert!(resolved.fell_back_to_default);
+        assert!(resolved.active_custom_path.is_none());
+        assert!(resolved.error_message.is_some());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn float32_stereo_wav_is_decoded_and_clamped() {
+        let path = unique_temp_file("float32.wav");
+        let spec = WavSpec {
+            channels: 2,
+            sample_rate: 44_100,
+            bits_per_sample: 32,
+            sample_format: SampleFormat::Float,
+        };
+        let mut writer = WavWriter::create(&path, spec).expect("create float wav");
+        for s in [0.25_f32, -0.75_f32, 1.5_f32, f32::NAN] {
+            writer.write_sample(s).expect("write float");
+        }
+        writer.finalize().expect("finalize");
+
+        let clip = load_wav_from_path(&path).expect("load float wav");
+        assert_eq!(clip.frame_count(), 2);
+        assert_eq!(clip.stereo_frame(0), (0.25, -0.75));
+        assert_eq!(clip.stereo_frame(1), (1.0, 0.0));
+
+        let _ = fs::remove_file(&path);
+    }
+}

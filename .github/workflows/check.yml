@@ -16,5 +16,6 @@ jobs:
         with:
           toolchain: stable
           components: clippy, rustfmt
+          targets: x86_64-pc-windows-gnu
       - uses: Swatinem/rust-cache@v2
       - run: ./scripts/check

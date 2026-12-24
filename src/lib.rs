@@ -1,3 +1,16 @@
+pub mod audio_data;
+pub mod audio_engine;
+pub mod config;
+pub mod detector;
+pub mod platform;
+
+#[cfg(windows)]
+pub mod app;
+#[cfg(windows)]
+pub mod audio_output;
+#[cfg(windows)]
+pub mod win_monitor;
+
 pub fn app_name() -> &'static str {
     "draw-sound-player"
 }
