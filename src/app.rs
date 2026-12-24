@@ -23,6 +23,55 @@ use std::time::{Duration, Instant};
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const UI_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
 
+// 落ち着いたダーク基調のカラーパレット（OBS やペイントソフトに馴染む低彩度スレート系）
+const COLOR_BG: egui::Color32 = egui::Color32::from_rgb(20, 22, 28);
+const COLOR_HEADER_BG: egui::Color32 = egui::Color32::from_rgb(25, 28, 36);
+const COLOR_CARD_BG: egui::Color32 = egui::Color32::from_rgb(31, 35, 44);
+const COLOR_INSET_BG: egui::Color32 = egui::Color32::from_rgb(22, 25, 32);
+const COLOR_CONTROL_BG: egui::Color32 = egui::Color32::from_rgb(41, 46, 58);
+const COLOR_CONTROL_HOVER: egui::Color32 = egui::Color32::from_rgb(53, 60, 76);
+const COLOR_CONTROL_ACTIVE: egui::Color32 = egui::Color32::from_rgb(63, 71, 90);
+const COLOR_BORDER: egui::Color32 = egui::Color32::from_rgb(49, 55, 69);
+const COLOR_BORDER_STRONG: egui::Color32 = egui::Color32::from_rgb(76, 86, 108);
+const COLOR_DIVIDER: egui::Color32 = egui::Color32::from_rgb(42, 47, 59);
+
+const COLOR_TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(233, 236, 242);
+const COLOR_TEXT_SECONDARY: egui::Color32 = egui::Color32::from_rgb(156, 164, 180);
+const COLOR_TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(116, 124, 142);
+
+const COLOR_ACCENT: egui::Color32 = egui::Color32::from_rgb(79, 125, 243);
+const COLOR_ACCENT_SOFT: egui::Color32 = egui::Color32::from_rgb(36, 51, 84);
+const COLOR_ACCENT_TEXT: egui::Color32 = egui::Color32::from_rgb(245, 248, 255);
+
+const COLOR_TEST_ACTIVE: egui::Color32 = egui::Color32::from_rgb(128, 79, 206);
+const COLOR_TEST_BORDER: egui::Color32 = egui::Color32::from_rgb(165, 118, 240);
+const COLOR_PAUSED_ACTIVE: egui::Color32 = egui::Color32::from_rgb(168, 118, 30);
+const COLOR_PAUSED_BORDER: egui::Color32 = egui::Color32::from_rgb(214, 158, 52);
+
+const COLOR_DANGER_BG: egui::Color32 = egui::Color32::from_rgb(56, 28, 33);
+const COLOR_DANGER_BORDER: egui::Color32 = egui::Color32::from_rgb(166, 66, 78);
+const COLOR_DANGER_TEXT: egui::Color32 = egui::Color32::from_rgb(249, 198, 204);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+enum ActiveTab {
+    #[default]
+    Main,
+    Tools,
+    Advanced,
+}
+
+impl ActiveTab {
+    const ALL: [Self; 3] = [Self::Main, Self::Tools, Self::Advanced];
+
+    fn label(self) -> &'static str {
+        match self {
+            Self::Main => "メイン",
+            Self::Tools => "ツール設定",
+            Self::Advanced => "詳細設定",
+        }
+    }
+}
+
 #[derive(Clone)]
 struct LoadedTool {
     preset: ToolPreset,
@@ -45,8 +94,8 @@ struct SharedMonitorState {
 pub fn run_gui() -> Result<(), eframe::Error> {
     let native_options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_inner_size([460.0, 640.0])
-            .with_min_inner_size([400.0, 380.0]),
+            .with_inner_size([450.0, 520.0])
+            .with_min_inner_size([390.0, 380.0]),
         ..Default::default()
     };
 
@@ -55,12 +104,14 @@ pub fn run_gui() -> Result<(), eframe::Error> {
         native_options,
         Box::new(|cc| {
             install_japanese_font(&cc.egui_ctx);
+            apply_dark_theme(&cc.egui_ctx);
             Ok(Box::new(DrawSoundApp::new()))
         }),
     )
 }
 
 struct DrawSoundApp {
+    active_tab: ActiveTab,
     config_path: Option<PathBuf>,
     config: AppConfig,
     loaded_tools: Vec<LoadedTool>,
@@ -169,6 +220,7 @@ impl DrawSoundApp {
             .unwrap_or(ModifierKey::None);
 
         Self {
+            active_tab: ActiveTab::Main,
             config_path,
             config,
             loaded_tools,
@@ -181,6 +233,16 @@ impl DrawSoundApp {
             error_message,
             audio_error_message,
         }
+    }
+
+    fn switch_tab(&mut self, tab: ActiveTab) {
+        if self.active_tab == tab {
+            return;
+        }
+        let idx = self.config.active_tool_index;
+        self.normalize_tool_name(idx);
+        self.sync_tools_to_shared();
+        self.active_tab = tab;
     }
 
     fn persist_config(&mut self) {
@@ -438,19 +500,717 @@ impl DrawSoundApp {
         }
     }
 
-    fn current_draw_sound_label(&self) -> String {
+    fn current_draw_sound_label(&self) -> (String, Option<String>) {
         match &self.config.active_tool().custom_wav_path {
-            None => "標準音源（仮）".to_string(),
-            Some(path) => file_name_label(path),
+            None => ("標準音源（仮）".to_string(), None),
+            Some(path) => (file_name_label(path), Some(path.display().to_string())),
         }
     }
 
-    fn current_switch_sound_label(&self) -> String {
+    fn current_switch_sound_label(&self) -> (String, Option<String>) {
         match &self.config.active_tool().switch_sound {
-            SwitchSoundSetting::Default => "標準効果音（仮）".to_string(),
-            SwitchSoundSetting::Custom(path) => file_name_label(path),
-            SwitchSoundSetting::None => "なし（OFF）".to_string(),
+            SwitchSoundSetting::Default => ("標準効果音（仮）".to_string(), None),
+            SwitchSoundSetting::Custom(path) => {
+                (file_name_label(path), Some(path.display().to_string()))
+            }
+            SwitchSoundSetting::None => ("なし（OFF）".to_string(), None),
         }
+    }
+
+    fn active_tool_summary(&self) -> String {
+        let tool = self.config.active_tool();
+        match tool.shortcut {
+            Some(sc) => format!("{}  [{sc}]", tool.name),
+            None => tool.name.clone(),
+        }
+    }
+
+    fn ui_header(&mut self, ui: &mut egui::Ui, status: AppStatus) {
+        let active_summary = self.active_tool_summary();
+
+        // 1段目：ステータスバッジ + 現在のツール表示
+        ui.horizontal(|ui| {
+            show_status_pill(ui, status);
+
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                egui::Frame::new()
+                    .fill(COLOR_INSET_BG)
+                    .stroke(egui::Stroke::new(1.0, COLOR_BORDER))
+                    .corner_radius(egui::CornerRadius::same(12))
+                    .inner_margin(egui::Margin::symmetric(10, 4))
+                    .show(ui, |ui| {
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(active_summary)
+                                    .size(12.0)
+                                    .color(COLOR_TEXT_SECONDARY),
+                            )
+                            .truncate(),
+                        );
+                    });
+            });
+        });
+
+        ui.add_space(10.0);
+
+        // 2段目：セグメントタブバー
+        let mut next_tab = None;
+        egui::Frame::new()
+            .fill(COLOR_INSET_BG)
+            .stroke(egui::Stroke::new(1.0, COLOR_BORDER))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(3))
+            .show(ui, |ui| {
+                let total_w = ui.available_width();
+                let spacing = 4.0;
+                let tab_w = ((total_w - spacing * 2.0) / ActiveTab::ALL.len() as f32).max(60.0);
+
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = spacing;
+                    for tab in ActiveTab::ALL {
+                        let is_selected = self.active_tab == tab;
+                        let (fill, stroke, text_color) = if is_selected {
+                            (
+                                COLOR_ACCENT_SOFT,
+                                egui::Stroke::new(1.0, COLOR_ACCENT),
+                                COLOR_ACCENT_TEXT,
+                            )
+                        } else {
+                            (
+                                egui::Color32::TRANSPARENT,
+                                egui::Stroke::NONE,
+                                COLOR_TEXT_SECONDARY,
+                            )
+                        };
+
+                        let mut text = egui::RichText::new(tab.label())
+                            .size(13.0)
+                            .color(text_color);
+                        if is_selected {
+                            text = text.strong();
+                        }
+
+                        let btn = egui::Button::new(text)
+                            .fill(fill)
+                            .stroke(stroke)
+                            .corner_radius(egui::CornerRadius::same(6))
+                            .min_size(egui::vec2(tab_w, 28.0));
+                        if ui.add(btn).clicked() {
+                            next_tab = Some(tab);
+                        }
+                    }
+                });
+            });
+
+        if let Some(tab) = next_tab {
+            self.switch_tab(tab);
+        }
+    }
+
+    fn ui_errors(&mut self, ui: &mut egui::Ui) -> bool {
+        let mut shown = false;
+        if let Some(err) = self.audio_error_message.clone() {
+            show_error_box(ui, &err, None);
+            shown = true;
+        }
+        if let Some(err) = self.error_message.clone() {
+            if shown {
+                ui.add_space(6.0);
+            }
+            let mut dismiss = false;
+            show_error_box(ui, &err, Some(&mut dismiss));
+            if dismiss {
+                self.error_message = None;
+            }
+            shown = true;
+        }
+        shown
+    }
+
+    fn ui_tool_chips(&mut self, ui: &mut egui::Ui, paused: bool) {
+        let mut clicked_tool: Option<usize> = None;
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
+            for (idx, tool) in self.config.tools.iter().enumerate() {
+                let selected = idx == self.config.active_tool_index;
+                let label = match tool.shortcut {
+                    Some(sc) => format!("{}  [{sc}]", tool.name),
+                    None => tool.name.clone(),
+                };
+                let (fill, stroke, text_color) = if selected {
+                    (
+                        COLOR_ACCENT_SOFT,
+                        egui::Stroke::new(1.2, COLOR_ACCENT),
+                        COLOR_ACCENT_TEXT,
+                    )
+                } else {
+                    (
+                        COLOR_INSET_BG,
+                        egui::Stroke::new(1.0, COLOR_BORDER),
+                        COLOR_TEXT_SECONDARY,
+                    )
+                };
+
+                let mut text = egui::RichText::new(label).size(12.5).color(text_color);
+                if selected {
+                    text = text.strong();
+                }
+
+                let btn = egui::Button::new(text)
+                    .fill(fill)
+                    .stroke(stroke)
+                    .corner_radius(egui::CornerRadius::same(7))
+                    .min_size(egui::vec2(0.0, 28.0));
+                if ui.add(btn).clicked() {
+                    clicked_tool = Some(idx);
+                }
+            }
+        });
+        if let Some(idx) = clicked_tool {
+            self.select_active_tool(idx, paused);
+        }
+    }
+
+    fn ui_main_tab(
+        &mut self,
+        ui: &mut egui::Ui,
+        status: AppStatus,
+        paused: bool,
+        test_playing: bool,
+        audio_healthy: bool,
+    ) {
+        // カード1: 対象のペイントソフト（R3）
+        section_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("対象のペイントソフト")
+                        .strong()
+                        .size(13.5)
+                        .color(COLOR_TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if self.config.target_exe.is_some()
+                        && ui
+                            .add(secondary_compact_button("解除"))
+                            .on_hover_text("対象の選択を解除します")
+                            .clicked()
+                    {
+                        self.select_target(None, None);
+                    }
+                    if ui
+                        .add(secondary_compact_button("一覧を更新"))
+                        .on_hover_text("起動中のアプリ一覧を再読み込みします")
+                        .clicked()
+                    {
+                        self.running_apps = list_running_apps();
+                    }
+                });
+            });
+
+            let selected_label = self.current_target_label(status);
+            let mut newly_selected: Option<(Option<String>, Option<String>)> = None;
+
+            egui::ComboBox::from_id_salt("target_app_combo")
+                .width(ui.available_width())
+                .selected_text(selected_label)
+                .show_ui(ui, |ui| {
+                    let is_none = self.config.target_exe.is_none();
+                    if ui.selectable_label(is_none, "（未選択）").clicked() {
+                        newly_selected = Some((None, None));
+                    }
+                    for app in &self.running_apps {
+                        let is_selected = self
+                            .config
+                            .target_exe
+                            .as_deref()
+                            .is_some_and(|exe| exe_names_equal(exe, &app.exe_name));
+                        let label = format!("{} ({})", app.display_name, app.exe_name);
+                        if ui.selectable_label(is_selected, label).clicked() {
+                            newly_selected =
+                                Some((Some(app.exe_name.clone()), Some(app.display_name.clone())));
+                        }
+                    }
+                });
+
+            if let Some((exe, name)) = newly_selected {
+                self.select_target(exe, name);
+            }
+
+            if status == AppStatus::NoTargetSelected {
+                ui.label(
+                    egui::RichText::new(
+                        "配信で使うペイントソフトを起動して、上のリストから選んでください。",
+                    )
+                    .size(11.5)
+                    .color(COLOR_TEXT_MUTED),
+                );
+            } else if status == AppStatus::WaitingForTargetApp {
+                ui.label(
+                    egui::RichText::new(
+                        "対象ソフトが起動して最前面になると、自動で反応を再開します。",
+                    )
+                    .size(11.5)
+                    .color(COLOR_TEXT_MUTED),
+                );
+            }
+        });
+
+        // カード2: ツール切替（R10, R11）
+        section_card(ui, |ui| {
+            let mut go_to_tools = false;
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("使用中のツール")
+                        .strong()
+                        .size(13.5)
+                        .color(COLOR_TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if ui.add(secondary_compact_button("編集・追加 →")).clicked() {
+                        go_to_tools = true;
+                    }
+                });
+            });
+
+            self.ui_tool_chips(ui, paused);
+
+            subtle_divider(ui);
+
+            let (draw_label, _) = self.current_draw_sound_label();
+            let (switch_label, _) = self.current_switch_sound_label();
+            ui.horizontal_wrapped(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                ui.label(
+                    egui::RichText::new("音源:")
+                        .size(11.5)
+                        .color(COLOR_TEXT_MUTED),
+                );
+                ui.label(
+                    egui::RichText::new(draw_label)
+                        .size(11.5)
+                        .color(COLOR_TEXT_SECONDARY),
+                );
+                ui.label(egui::RichText::new("・").size(11.5).color(COLOR_TEXT_MUTED));
+                ui.label(
+                    egui::RichText::new("切替音:")
+                        .size(11.5)
+                        .color(COLOR_TEXT_MUTED),
+                );
+                ui.label(
+                    egui::RichText::new(switch_label)
+                        .size(11.5)
+                        .color(COLOR_TEXT_SECONDARY),
+                );
+            });
+
+            if go_to_tools {
+                self.switch_tab(ActiveTab::Tools);
+            }
+        });
+
+        // カード3: 再生コントロール（R6, R12）
+        section_card(ui, |ui| {
+            ui.label(
+                egui::RichText::new("再生コントロール")
+                    .strong()
+                    .size(13.5)
+                    .color(COLOR_TEXT_PRIMARY),
+            );
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("音量")
+                        .size(12.5)
+                        .color(COLOR_TEXT_SECONDARY),
+                );
+                let mut vol = self.config.volume_percent;
+                let slider_w = (ui.available_width() - 64.0).max(120.0);
+                ui.spacing_mut().slider_width = slider_w;
+                let slider_resp = ui.add(egui::Slider::new(&mut vol, 0..=100).suffix("%"));
+                if slider_resp.changed() {
+                    self.config.volume_percent = vol;
+                    if let Some(audio) = &self.audio {
+                        audio.set_volume(self.config.volume_gain());
+                    }
+                }
+                if slider_resp.drag_stopped() || (slider_resp.changed() && !slider_resp.dragged()) {
+                    self.persist_config();
+                }
+            });
+
+            ui.add_space(4.0);
+
+            let spacing = 8.0;
+            let btn_w = ((ui.available_width() - spacing) / 2.0).max(110.0);
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = spacing;
+
+                let test_btn = if test_playing {
+                    egui::Button::new(
+                        egui::RichText::new("テスト再生を停止")
+                            .strong()
+                            .color(COLOR_ACCENT_TEXT),
+                    )
+                    .fill(COLOR_TEST_ACTIVE)
+                    .stroke(egui::Stroke::new(1.0, COLOR_TEST_BORDER))
+                    .corner_radius(egui::CornerRadius::same(7))
+                    .min_size(egui::vec2(btn_w, 34.0))
+                } else {
+                    egui::Button::new(egui::RichText::new("テスト再生").color(COLOR_TEXT_PRIMARY))
+                        .fill(COLOR_CONTROL_BG)
+                        .stroke(egui::Stroke::new(1.0, COLOR_BORDER_STRONG))
+                        .corner_radius(egui::CornerRadius::same(7))
+                        .min_size(egui::vec2(btn_w, 34.0))
+                };
+
+                if ui
+                    .add_enabled(audio_healthy, test_btn)
+                    .on_disabled_hover_text(
+                        "音声出力デバイスが利用できないためテスト再生できません",
+                    )
+                    .clicked()
+                {
+                    self.set_test_playing(!test_playing);
+                }
+
+                let pause_btn = if paused {
+                    egui::Button::new(
+                        egui::RichText::new("再開する（ミュート解除）")
+                            .strong()
+                            .color(COLOR_ACCENT_TEXT),
+                    )
+                    .fill(COLOR_PAUSED_ACTIVE)
+                    .stroke(egui::Stroke::new(1.0, COLOR_PAUSED_BORDER))
+                    .corner_radius(egui::CornerRadius::same(7))
+                    .min_size(egui::vec2(btn_w, 34.0))
+                } else {
+                    egui::Button::new(
+                        egui::RichText::new("一時停止（ミュート）").color(COLOR_TEXT_PRIMARY),
+                    )
+                    .fill(COLOR_CONTROL_BG)
+                    .stroke(egui::Stroke::new(1.0, COLOR_BORDER_STRONG))
+                    .corner_radius(egui::CornerRadius::same(7))
+                    .min_size(egui::vec2(btn_w, 34.0))
+                };
+
+                if ui.add(pause_btn).clicked() {
+                    self.set_paused(!paused);
+                }
+            });
+        });
+    }
+
+    fn ui_tools_tab(&mut self, ui: &mut egui::Ui, paused: bool) {
+        // カード1: ツール一覧と追加（R10）
+        section_card(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(format!("ツール一覧（{}件）", self.config.tools.len()))
+                        .strong()
+                        .size(13.5)
+                        .color(COLOR_TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let add_btn = egui::Button::new(
+                        egui::RichText::new("+ ツールを追加")
+                            .size(12.0)
+                            .strong()
+                            .color(COLOR_ACCENT_TEXT),
+                    )
+                    .fill(COLOR_ACCENT)
+                    .stroke(egui::Stroke::NONE)
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .min_size(egui::vec2(0.0, 24.0));
+                    if ui.add(add_btn).clicked() {
+                        self.add_tool(paused);
+                    }
+                });
+            });
+
+            self.ui_tool_chips(ui, paused);
+        });
+
+        // カード2: 選択中ツールの編集（R4, R10, R11）
+        section_card(ui, |ui| {
+            let idx = self.config.active_tool_index;
+            let can_delete = self.config.tools.len() > 1;
+            let mut want_delete = false;
+
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new("選択中ツールの設定")
+                        .strong()
+                        .size(13.5)
+                        .color(COLOR_TEXT_PRIMARY),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    let del_btn = egui::Button::new(
+                        egui::RichText::new("このツールを削除")
+                            .size(12.0)
+                            .color(if can_delete {
+                                COLOR_DANGER_TEXT
+                            } else {
+                                COLOR_TEXT_MUTED
+                            }),
+                    )
+                    .fill(if can_delete {
+                        COLOR_DANGER_BG
+                    } else {
+                        COLOR_INSET_BG
+                    })
+                    .stroke(egui::Stroke::new(
+                        1.0,
+                        if can_delete {
+                            COLOR_DANGER_BORDER
+                        } else {
+                            COLOR_BORDER
+                        },
+                    ))
+                    .corner_radius(egui::CornerRadius::same(6))
+                    .min_size(egui::vec2(0.0, 24.0));
+                    let resp = ui
+                        .add_enabled(can_delete, del_btn)
+                        .on_disabled_hover_text("最後の 1 件のツールは削除できません");
+                    if resp.clicked() {
+                        want_delete = true;
+                    }
+                });
+            });
+
+            if want_delete {
+                self.remove_active_tool();
+                return;
+            }
+
+            subtle_divider(ui);
+
+            // 1. ツール名
+            form_field_label(ui, "ツール名");
+            let name_resp = ui.add(
+                egui::TextEdit::singleline(&mut self.config.tools[idx].name)
+                    .id_salt(("tool_name_edit", idx))
+                    .desired_width(f32::INFINITY),
+            );
+            if name_resp.changed() && !self.config.tools[idx].name.trim().is_empty() {
+                self.loaded_tools[idx].preset.name = self.config.tools[idx].name.clone();
+                self.sync_tools_to_shared();
+                self.persist_config();
+            }
+            if name_resp.lost_focus() {
+                self.normalize_tool_name(idx);
+                self.sync_tools_to_shared();
+                self.persist_config();
+            }
+
+            ui.add_space(4.0);
+
+            // 2. ショートカットキー（R10）
+            form_field_label(ui, "ショートカットキー");
+            let current_shortcut = self.config.active_tool().shortcut;
+            let current_key = current_shortcut.map(|s| s.key);
+            let selected_mod = self.draft_shortcut_modifier;
+            let mut next_shortcut_req: Option<Option<Shortcut>> = None;
+
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("tool_shortcut_mod")
+                    .width(84.0)
+                    .selected_text(selected_mod.label())
+                    .show_ui(ui, |ui| {
+                        for &m in ModifierKey::ALL {
+                            if ui.selectable_label(selected_mod == m, m.label()).clicked() {
+                                if let Some(key) = current_key {
+                                    next_shortcut_req = Some(Some(Shortcut { modifier: m, key }));
+                                } else {
+                                    self.draft_shortcut_modifier = m;
+                                }
+                            }
+                        }
+                    });
+
+                ui.label(egui::RichText::new("+").color(COLOR_TEXT_MUTED));
+
+                let key_text = current_key.map(|k| k.label()).unwrap_or("なし");
+                egui::ComboBox::from_id_salt("tool_shortcut_key")
+                    .width(96.0)
+                    .selected_text(key_text)
+                    .show_ui(ui, |ui| {
+                        if ui.selectable_label(current_key.is_none(), "なし").clicked() {
+                            next_shortcut_req = Some(None);
+                        }
+                        for &k in ShortcutKey::ALL {
+                            if ui
+                                .selectable_label(current_key == Some(k), k.label())
+                                .clicked()
+                            {
+                                next_shortcut_req = Some(Some(Shortcut {
+                                    modifier: self.draft_shortcut_modifier,
+                                    key: k,
+                                }));
+                            }
+                        }
+                    });
+
+                if current_shortcut.is_some()
+                    && ui.add(secondary_compact_button("クリア")).clicked()
+                {
+                    next_shortcut_req = Some(None);
+                }
+            });
+
+            if let Some(candidate) = next_shortcut_req {
+                self.try_set_active_shortcut(candidate);
+            }
+
+            ui.label(
+                egui::RichText::new(
+                    "対象ソフトが最前面のとき、登録したキーでツールを切り替えられます。",
+                )
+                .size(11.5)
+                .color(COLOR_TEXT_MUTED),
+            );
+
+            subtle_divider(ui);
+
+            // 3. 描画音源（R4）
+            form_field_label(ui, "描画音源（WAV / MP3）");
+            let (draw_name, draw_full_path) = self.current_draw_sound_label();
+            show_file_pill(ui, &draw_name, draw_full_path.as_deref());
+            ui.horizontal(|ui| {
+                if ui.button("WAV / MP3 を選ぶ…").clicked() {
+                    self.pick_custom_draw_wav();
+                }
+                let has_custom = self.config.active_tool().custom_wav_path.is_some();
+                if ui
+                    .add_enabled(has_custom, egui::Button::new("標準音源に戻す"))
+                    .clicked()
+                {
+                    self.reset_active_draw_wav();
+                }
+            });
+
+            subtle_divider(ui);
+
+            // 4. 切替効果音（R11）
+            form_field_label(ui, "切替効果音");
+            let (switch_name, switch_full_path) = self.current_switch_sound_label();
+            show_file_pill(ui, &switch_name, switch_full_path.as_deref());
+
+            let cur_switch = self.config.active_tool().switch_sound.clone();
+            let is_default = cur_switch == SwitchSoundSetting::Default;
+            let is_custom = matches!(cur_switch, SwitchSoundSetting::Custom(_));
+            let is_none = cur_switch == SwitchSoundSetting::None;
+
+            ui.horizontal(|ui| {
+                if ui
+                    .add(choice_chip_button("標準効果音", is_default))
+                    .clicked()
+                    && !is_default
+                {
+                    self.set_active_switch_sound(SwitchSoundSetting::Default);
+                }
+                if ui
+                    .add(choice_chip_button("ファイルを選ぶ…", is_custom))
+                    .clicked()
+                {
+                    self.pick_custom_switch_wav();
+                }
+                if ui.add(choice_chip_button("なし", is_none)).clicked() && !is_none {
+                    self.set_active_switch_sound(SwitchSoundSetting::None);
+                }
+            });
+        });
+    }
+
+    fn ui_advanced_tab(&mut self, ui: &mut egui::Ui) {
+        // カード1: 表現設定（R8, R9）
+        section_card(ui, |ui| {
+            ui.label(
+                egui::RichText::new("表現設定（速度連動・左右パン）")
+                    .strong()
+                    .size(13.5)
+                    .color(COLOR_TEXT_PRIMARY),
+            );
+            ui.label(
+                egui::RichText::new("描く速さや画面上の横位置に合わせて描画音に変化をつけます。")
+                    .size(11.5)
+                    .color(COLOR_TEXT_MUTED),
+            );
+
+            subtle_divider(ui);
+
+            let mut mod_changed = false;
+            let mut should_persist = false;
+
+            let (sv_changed, sv_persist) = modulation_row(
+                ui,
+                "速度で音量を変化",
+                "ゆっくり描くと控えめに、速く描くと大きく鳴ります",
+                "強さ",
+                &mut self.config.speed_volume_enabled,
+                &mut self.config.speed_volume_strength,
+            );
+            mod_changed |= sv_changed;
+            should_persist |= sv_persist;
+
+            subtle_divider(ui);
+
+            let (sp_changed, sp_persist) = modulation_row(
+                ui,
+                "速度で再生速度を変化",
+                "速く描くほど音程・テンポが滑らかに上がります",
+                "強さ",
+                &mut self.config.speed_pitch_enabled,
+                &mut self.config.speed_pitch_strength,
+            );
+            mod_changed |= sp_changed;
+            should_persist |= sp_persist;
+
+            subtle_divider(ui);
+
+            let (pan_changed, pan_persist) = modulation_row(
+                ui,
+                "左右パン（定位）",
+                "キャンバスの左右の位置に合わせて音を振ります",
+                "広がり",
+                &mut self.config.pan_enabled,
+                &mut self.config.pan_strength,
+            );
+            mod_changed |= pan_changed;
+            should_persist |= pan_persist;
+
+            if mod_changed {
+                self.sync_modulation_to_shared();
+            }
+            if should_persist {
+                self.persist_config();
+            }
+        });
+
+        // カード2: 誤再生防止（R6）
+        section_card(ui, |ui| {
+            ui.label(
+                egui::RichText::new("誤再生防止")
+                    .strong()
+                    .size(13.5)
+                    .color(COLOR_TEXT_PRIMARY),
+            );
+
+            let mut ignore_ui = self.config.ignore_ui_cursor;
+            let toggled = labeled_toggle_row(
+                ui,
+                "UIカーソル上では鳴らさない",
+                "ツールバーやメニューなど矢印カーソル上での誤再生を防ぎます。",
+                &mut ignore_ui,
+            );
+
+            if toggled {
+                self.config.ignore_ui_cursor = ignore_ui;
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.ignore_ui_cursor = ignore_ui;
+                }
+                self.persist_config();
+            }
+        });
     }
 }
 
@@ -505,396 +1265,304 @@ impl eframe::App for DrawSoundApp {
             self.persist_config();
         }
 
-        egui::CentralPanel::default().show(ui, |ui| {
-            egui::ScrollArea::vertical()
-                .auto_shrink([false, false])
-                .show(ui, |ui| {
-                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
+        egui::Panel::top("app_header")
+            .frame(
+                egui::Frame::new()
+                    .fill(COLOR_HEADER_BG)
+                    .stroke(egui::Stroke::new(1.0, COLOR_DIVIDER))
+                    .inner_margin(egui::Margin::symmetric(14, 10)),
+            )
+            .show_separator_line(false)
+            .show(ui, |ui| {
+                self.ui_header(ui, status);
+            });
 
-                    // 現在の状態表示（R7, R12）
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label("現在の状態:");
-                            let (text, color) = status_badge(status);
-                            ui.colored_label(color, egui::RichText::new(text).strong().size(16.0));
-                        });
-                    });
+        egui::CentralPanel::default()
+            .frame(
+                egui::Frame::new()
+                    .fill(COLOR_BG)
+                    .inner_margin(egui::Margin::symmetric(14, 12)),
+            )
+            .show(ui, |ui| {
+                if self.ui_errors(ui) {
+                    ui.add_space(8.0);
+                }
+                egui::ScrollArea::vertical()
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| {
+                        ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
 
-                    // エラーメッセージ表示（R4, R7, R10, R11）
-                    if let Some(err) = self.audio_error_message.clone() {
-                        show_error_box(ui, &err, None);
-                    }
-                    if let Some(err) = self.error_message.clone() {
-                        let mut dismiss = false;
-                        show_error_box(ui, &err, Some(&mut dismiss));
-                        if dismiss {
-                            self.error_message = None;
-                        }
-                    }
-
-                    // 対象ペイントソフト選択（R3）
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(egui::RichText::new("対象のペイントソフト").strong());
-
-                        let selected_label = self.current_target_label(status);
-                        let mut newly_selected: Option<(Option<String>, Option<String>)> = None;
-
-                        egui::ComboBox::from_id_salt("target_app_combo")
-                            .width(ui.available_width() - 8.0)
-                            .selected_text(selected_label)
-                            .show_ui(ui, |ui| {
-                                let is_none = self.config.target_exe.is_none();
-                                if ui.selectable_label(is_none, "（未選択）").clicked() {
-                                    newly_selected = Some((None, None));
-                                }
-                                for app in &self.running_apps {
-                                    let is_selected = self
-                                        .config
-                                        .target_exe
-                                        .as_deref()
-                                        .is_some_and(|exe| exe_names_equal(exe, &app.exe_name));
-                                    let label = format!("{} ({})", app.display_name, app.exe_name);
-                                    if ui.selectable_label(is_selected, label).clicked() {
-                                        newly_selected = Some((
-                                            Some(app.exe_name.clone()),
-                                            Some(app.display_name.clone()),
-                                        ));
-                                    }
-                                }
-                            });
-
-                        if let Some((exe, name)) = newly_selected {
-                            self.select_target(exe, name);
-                        }
-
-                        ui.horizontal(|ui| {
-                            if ui.button("アプリ一覧を更新").clicked() {
-                                self.running_apps = list_running_apps();
+                        match self.active_tab {
+                            ActiveTab::Main => {
+                                self.ui_main_tab(ui, status, paused, test_playing, audio_healthy);
                             }
-                            if self.config.target_exe.is_some() && ui.button("選択を解除").clicked()
-                            {
-                                self.select_target(None, None);
+                            ActiveTab::Tools => {
+                                self.ui_tools_tab(ui, paused);
                             }
-                        });
-                    });
-
-                    // ツールと音源（R4, R10, R11）
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.horizontal(|ui| {
-                            ui.label(egui::RichText::new("ツール・音源").strong());
-                            if ui.button("+ ツールを追加").clicked() {
-                                self.add_tool(paused);
+                            ActiveTab::Advanced => {
+                                self.ui_advanced_tab(ui);
                             }
-                        });
-
-                        let mut clicked_tool: Option<usize> = None;
-                        ui.horizontal_wrapped(|ui| {
-                            for (idx, tool) in self.config.tools.iter().enumerate() {
-                                let selected = idx == self.config.active_tool_index;
-                                let label = match tool.shortcut {
-                                    Some(sc) => format!("{} [{}]", tool.name, sc),
-                                    None => tool.name.clone(),
-                                };
-                                if ui.selectable_label(selected, label).clicked() {
-                                    clicked_tool = Some(idx);
-                                }
-                            }
-                        });
-                        if let Some(idx) = clicked_tool {
-                            self.select_active_tool(idx, paused);
-                        }
-
-                        ui.separator();
-
-                        let idx = self.config.active_tool_index;
-                        let can_delete = self.config.tools.len() > 1;
-                        let mut want_delete = false;
-
-                        ui.horizontal(|ui| {
-                            ui.label("ツール名:");
-                            let name_resp = ui.add(
-                                egui::TextEdit::singleline(&mut self.config.tools[idx].name)
-                                    .id_salt(("tool_name_edit", idx))
-                                    .desired_width(180.0),
-                            );
-                            if name_resp.changed() && !self.config.tools[idx].name.trim().is_empty()
-                            {
-                                self.loaded_tools[idx].preset.name =
-                                    self.config.tools[idx].name.clone();
-                                self.sync_tools_to_shared();
-                                self.persist_config();
-                            }
-                            if name_resp.lost_focus() {
-                                self.normalize_tool_name(idx);
-                                self.sync_tools_to_shared();
-                                self.persist_config();
-                            }
-
-                            if ui
-                                .add_enabled(can_delete, egui::Button::new("削除"))
-                                .clicked()
-                            {
-                                want_delete = true;
-                            }
-                        });
-
-                        if want_delete {
-                            self.remove_active_tool();
-                        } else {
-                            // 描画音源（WAV / MP3）
-                            ui.label(format!("描画音源: {}", self.current_draw_sound_label()));
-                            ui.horizontal(|ui| {
-                                if ui.button("WAV / MP3を選ぶ…").clicked() {
-                                    self.pick_custom_draw_wav();
-                                }
-                                let has_custom =
-                                    self.config.active_tool().custom_wav_path.is_some();
-                                if ui
-                                    .add_enabled(has_custom, egui::Button::new("標準音源に戻す"))
-                                    .clicked()
-                                {
-                                    self.reset_active_draw_wav();
-                                }
-                            });
-
-                            // ショートカットキー（ドロップダウン・重複不可）
-                            // 修飾キーを先に選べるよう常に有効化し、キー未設定時は下書き修飾キーとして保持する。
-                            let current_shortcut = self.config.active_tool().shortcut;
-                            let current_key = current_shortcut.map(|s| s.key);
-                            let selected_mod = self.draft_shortcut_modifier;
-                            let mut next_shortcut_req: Option<Option<Shortcut>> = None;
-
-                            ui.horizontal(|ui| {
-                                ui.label("ショートカット:");
-
-                                egui::ComboBox::from_id_salt("tool_shortcut_mod")
-                                    .width(72.0)
-                                    .selected_text(selected_mod.label())
-                                    .show_ui(ui, |ui| {
-                                        for &m in ModifierKey::ALL {
-                                            if ui
-                                                .selectable_label(selected_mod == m, m.label())
-                                                .clicked()
-                                            {
-                                                if let Some(key) = current_key {
-                                                    next_shortcut_req =
-                                                        Some(Some(Shortcut { modifier: m, key }));
-                                                } else {
-                                                    self.draft_shortcut_modifier = m;
-                                                }
-                                            }
-                                        }
-                                    });
-
-                                let key_text = current_key.map(|k| k.label()).unwrap_or("なし");
-                                egui::ComboBox::from_id_salt("tool_shortcut_key")
-                                    .width(80.0)
-                                    .selected_text(key_text)
-                                    .show_ui(ui, |ui| {
-                                        if ui
-                                            .selectable_label(current_key.is_none(), "なし")
-                                            .clicked()
-                                        {
-                                            next_shortcut_req = Some(None);
-                                        }
-                                        for &k in ShortcutKey::ALL {
-                                            if ui
-                                                .selectable_label(current_key == Some(k), k.label())
-                                                .clicked()
-                                            {
-                                                next_shortcut_req = Some(Some(Shortcut {
-                                                    modifier: self.draft_shortcut_modifier,
-                                                    key: k,
-                                                }));
-                                            }
-                                        }
-                                    });
-                            });
-
-                            if let Some(candidate) = next_shortcut_req {
-                                self.try_set_active_shortcut(candidate);
-                            }
-
-                            // 切替効果音（R11）
-                            ui.label(format!("切替効果音: {}", self.current_switch_sound_label()));
-                            let cur_switch = self.config.active_tool().switch_sound.clone();
-                            ui.horizontal(|ui| {
-                                if ui
-                                    .selectable_label(
-                                        cur_switch == SwitchSoundSetting::Default,
-                                        "標準効果音",
-                                    )
-                                    .clicked()
-                                    && cur_switch != SwitchSoundSetting::Default
-                                {
-                                    self.set_active_switch_sound(SwitchSoundSetting::Default);
-                                }
-                                if ui.button("効果音ファイルを選ぶ…").clicked() {
-                                    self.pick_custom_switch_wav();
-                                }
-                                if ui
-                                    .selectable_label(
-                                        cur_switch == SwitchSoundSetting::None,
-                                        "なし",
-                                    )
-                                    .clicked()
-                                    && cur_switch != SwitchSoundSetting::None
-                                {
-                                    self.set_active_switch_sound(SwitchSoundSetting::None);
-                                }
-                            });
                         }
                     });
-
-                    // 再生コントロール（R6, R12）
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(egui::RichText::new("再生コントロール").strong());
-
-                        let mut vol = self.config.volume_percent;
-                        let slider_resp = ui.add(
-                            egui::Slider::new(&mut vol, 0..=100)
-                                .text("音量")
-                                .suffix("%"),
-                        );
-                        if slider_resp.changed() {
-                            self.config.volume_percent = vol;
-                            if let Some(audio) = &self.audio {
-                                audio.set_volume(self.config.volume_gain());
-                            }
-                        }
-                        if slider_resp.drag_stopped()
-                            || (slider_resp.changed() && !slider_resp.dragged())
-                        {
-                            self.persist_config();
-                        }
-
-                        ui.horizontal(|ui| {
-                            let test_label = if test_playing {
-                                "テスト再生を停止"
-                            } else {
-                                "テスト再生"
-                            };
-                            if ui
-                                .add_enabled(audio_healthy, egui::Button::new(test_label))
-                                .clicked()
-                            {
-                                self.set_test_playing(!test_playing);
-                            }
-
-                            let toggle_label = if paused {
-                                "再開する（ミュート解除）"
-                            } else {
-                                "一時停止する（ミュート）"
-                            };
-                            if ui.button(toggle_label).clicked() {
-                                self.set_paused(!paused);
-                            }
-                        });
-
-                        let mut ignore_ui = self.config.ignore_ui_cursor;
-                        if ui
-                            .checkbox(&mut ignore_ui, "UIカーソル上では鳴らさない")
-                            .on_hover_text(
-                                "ツールバーやメニューなど矢印カーソル上での誤再生を防ぎます",
-                            )
-                            .changed()
-                        {
-                            self.config.ignore_ui_cursor = ignore_ui;
-                            if let Ok(mut guard) = self.shared.lock() {
-                                guard.ignore_ui_cursor = ignore_ui;
-                            }
-                            self.persist_config();
-                        }
-                    });
-
-                    // 表現設定（R8, R9）
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(egui::RichText::new("表現設定（速度連動・左右パン）").strong());
-
-                        let mut mod_changed = false;
-                        let mut should_persist = false;
-
-                        let mut sv_en = self.config.speed_volume_enabled;
-                        if ui.checkbox(&mut sv_en, "速度で音量を変化").changed() {
-                            self.config.speed_volume_enabled = sv_en;
-                            mod_changed = true;
-                            should_persist = true;
-                        }
-                        let mut sv_str = self.config.speed_volume_strength;
-                        let sv_resp = ui.add_enabled(
-                            self.config.speed_volume_enabled,
-                            egui::Slider::new(&mut sv_str, 0..=100)
-                                .text("強さ")
-                                .suffix("%"),
-                        );
-                        if sv_resp.changed() {
-                            self.config.speed_volume_strength = sv_str;
-                            mod_changed = true;
-                        }
-                        if sv_resp.drag_stopped() || (sv_resp.changed() && !sv_resp.dragged()) {
-                            should_persist = true;
-                        }
-
-                        let mut sp_en = self.config.speed_pitch_enabled;
-                        if ui.checkbox(&mut sp_en, "速度で再生速度を変化").changed() {
-                            self.config.speed_pitch_enabled = sp_en;
-                            mod_changed = true;
-                            should_persist = true;
-                        }
-                        let mut sp_str = self.config.speed_pitch_strength;
-                        let sp_resp = ui.add_enabled(
-                            self.config.speed_pitch_enabled,
-                            egui::Slider::new(&mut sp_str, 0..=100)
-                                .text("強さ")
-                                .suffix("%"),
-                        );
-                        if sp_resp.changed() {
-                            self.config.speed_pitch_strength = sp_str;
-                            mod_changed = true;
-                        }
-                        if sp_resp.drag_stopped() || (sp_resp.changed() && !sp_resp.dragged()) {
-                            should_persist = true;
-                        }
-
-                        let mut pan_en = self.config.pan_enabled;
-                        if ui
-                            .checkbox(&mut pan_en, "左右パン（横位置に合わせて定位を振る）")
-                            .changed()
-                        {
-                            self.config.pan_enabled = pan_en;
-                            mod_changed = true;
-                            should_persist = true;
-                        }
-                        let mut pan_str = self.config.pan_strength;
-                        let pan_resp = ui.add_enabled(
-                            self.config.pan_enabled,
-                            egui::Slider::new(&mut pan_str, 0..=100)
-                                .text("広がり")
-                                .suffix("%"),
-                        );
-                        if pan_resp.changed() {
-                            self.config.pan_strength = pan_str;
-                            mod_changed = true;
-                        }
-                        if pan_resp.drag_stopped() || (pan_resp.changed() && !pan_resp.dragged()) {
-                            should_persist = true;
-                        }
-
-                        if mod_changed {
-                            self.sync_modulation_to_shared();
-                        }
-                        if should_persist {
-                            self.persist_config();
-                        }
-                    });
-                });
-        });
+            });
     }
+}
+
+fn section_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
+    egui::Frame::new()
+        .fill(COLOR_CARD_BG)
+        .stroke(egui::Stroke::new(1.0, COLOR_BORDER))
+        .corner_radius(egui::CornerRadius::same(10))
+        .inner_margin(egui::Margin::symmetric(14, 12))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+            add_contents(ui);
+        });
+}
+
+fn subtle_divider(ui: &mut egui::Ui) {
+    ui.add_space(2.0);
+    let (rect, _) =
+        ui.allocate_exact_size(egui::vec2(ui.available_width(), 1.0), egui::Sense::hover());
+    ui.painter().rect_filled(rect, 0.0, COLOR_DIVIDER);
+    ui.add_space(2.0);
+}
+
+fn form_field_label(ui: &mut egui::Ui, text: &str) {
+    ui.label(
+        egui::RichText::new(text)
+            .size(12.0)
+            .color(COLOR_TEXT_SECONDARY),
+    );
+}
+
+fn secondary_compact_button(label: &str) -> egui::Button<'_> {
+    egui::Button::new(
+        egui::RichText::new(label)
+            .size(11.5)
+            .color(COLOR_TEXT_SECONDARY),
+    )
+    .fill(COLOR_CONTROL_BG)
+    .stroke(egui::Stroke::new(1.0, COLOR_BORDER))
+    .corner_radius(egui::CornerRadius::same(6))
+    .min_size(egui::vec2(0.0, 22.0))
+}
+
+fn choice_chip_button(label: &str, selected: bool) -> egui::Button<'_> {
+    let (fill, stroke, text_color) = if selected {
+        (
+            COLOR_ACCENT_SOFT,
+            egui::Stroke::new(1.0, COLOR_ACCENT),
+            COLOR_ACCENT_TEXT,
+        )
+    } else {
+        (
+            COLOR_CONTROL_BG,
+            egui::Stroke::new(1.0, COLOR_BORDER),
+            COLOR_TEXT_PRIMARY,
+        )
+    };
+    let mut text = egui::RichText::new(label).size(12.5).color(text_color);
+    if selected {
+        text = text.strong();
+    }
+    egui::Button::new(text)
+        .fill(fill)
+        .stroke(stroke)
+        .corner_radius(egui::CornerRadius::same(6))
+        .min_size(egui::vec2(0.0, 26.0))
+}
+
+fn show_file_pill(ui: &mut egui::Ui, label: &str, full_path: Option<&str>) {
+    egui::Frame::new()
+        .fill(COLOR_INSET_BG)
+        .stroke(egui::Stroke::new(1.0, COLOR_BORDER))
+        .corner_radius(egui::CornerRadius::same(6))
+        .inner_margin(egui::Margin::symmetric(10, 6))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            let resp = ui.add(
+                egui::Label::new(
+                    egui::RichText::new(label)
+                        .size(12.5)
+                        .color(COLOR_TEXT_PRIMARY),
+                )
+                .truncate(),
+            );
+            if let Some(path) = full_path {
+                resp.on_hover_text(path);
+            }
+        });
+}
+
+fn labeled_toggle_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    description: &str,
+    enabled: &mut bool,
+) -> bool {
+    const TOGGLE_WIDTH: f32 = 38.0;
+    const GAP: f32 = 12.0;
+
+    let mut changed = false;
+    let total_w = ui.available_width();
+    let text_w = (total_w - TOGGLE_WIDTH - GAP).max(120.0);
+
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = GAP;
+
+        ui.allocate_ui_with_layout(
+            egui::vec2(text_w, 0.0),
+            egui::Layout::top_down(egui::Align::LEFT),
+            |ui| {
+                ui.set_width(text_w);
+                ui.spacing_mut().item_spacing.y = 2.0;
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(title)
+                            .size(13.0)
+                            .color(COLOR_TEXT_PRIMARY),
+                    )
+                    .wrap(),
+                );
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(description)
+                            .size(11.5)
+                            .color(COLOR_TEXT_MUTED),
+                    )
+                    .wrap(),
+                );
+            },
+        );
+
+        ui.allocate_ui_with_layout(
+            egui::vec2(TOGGLE_WIDTH, 0.0),
+            egui::Layout::top_down(egui::Align::Center),
+            |ui| {
+                ui.add_space(4.0);
+                if toggle_switch(ui, enabled).changed() {
+                    changed = true;
+                }
+            },
+        );
+    });
+
+    changed
+}
+
+fn modulation_row(
+    ui: &mut egui::Ui,
+    title: &str,
+    description: &str,
+    slider_label: &str,
+    enabled: &mut bool,
+    strength: &mut u8,
+) -> (bool, bool) {
+    let mut mod_changed = false;
+    let mut should_persist = false;
+
+    if labeled_toggle_row(ui, title, description, enabled) {
+        mod_changed = true;
+        should_persist = true;
+    }
+
+    ui.horizontal(|ui| {
+        ui.label(
+            egui::RichText::new(slider_label)
+                .size(12.0)
+                .color(if *enabled {
+                    COLOR_TEXT_SECONDARY
+                } else {
+                    COLOR_TEXT_MUTED
+                }),
+        );
+        let slider_w = (ui.available_width() - 62.0).max(110.0);
+        ui.spacing_mut().slider_width = slider_w;
+        let resp = ui.add_enabled(*enabled, egui::Slider::new(strength, 0..=100).suffix("%"));
+        if resp.changed() {
+            mod_changed = true;
+        }
+        if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+            should_persist = true;
+        }
+    });
+
+    (mod_changed, should_persist)
+}
+
+fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
+    let desired_size = egui::vec2(38.0, 20.0);
+    let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::click());
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    if response.clicked() {
+        *on = !*on;
+        response.mark_changed();
+    }
+    response
+        .widget_info(|| egui::WidgetInfo::selected(egui::Role::Switch, ui.is_enabled(), *on, ""));
+
+    if ui.is_rect_visible(rect) {
+        let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
+        let radius = 0.5 * rect.height();
+        let bg_fill = if *on {
+            COLOR_ACCENT
+        } else if response.hovered() {
+            COLOR_CONTROL_HOVER
+        } else {
+            COLOR_CONTROL_BG
+        };
+        let border = if *on {
+            COLOR_ACCENT
+        } else {
+            COLOR_BORDER_STRONG
+        };
+
+        ui.painter().rect(
+            rect,
+            radius,
+            bg_fill,
+            egui::Stroke::new(1.0, border),
+            egui::StrokeKind::Inside,
+        );
+        let circle_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
+        let center = egui::pos2(circle_x, rect.center().y);
+        let knob_color = if *on {
+            COLOR_ACCENT_TEXT
+        } else {
+            COLOR_TEXT_SECONDARY
+        };
+        ui.painter().circle_filled(center, radius - 3.0, knob_color);
+    }
+
+    response
+}
+
+fn show_status_pill(ui: &mut egui::Ui, status: AppStatus) {
+    let (text, dot_color, bg_color, border_color) = status_badge(status);
+    egui::Frame::new()
+        .fill(bg_color)
+        .stroke(egui::Stroke::new(1.0, border_color))
+        .corner_radius(egui::CornerRadius::same(12))
+        .inner_margin(egui::Margin::symmetric(10, 4))
+        .show(ui, |ui| {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let (dot_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
+                ui.painter()
+                    .circle_filled(dot_rect.center(), 4.0, dot_color);
+                ui.label(
+                    egui::RichText::new(text)
+                        .strong()
+                        .size(12.5)
+                        .color(COLOR_TEXT_PRIMARY),
+                );
+            });
+        });
 }
 
 fn modulation_from_config(config: &AppConfig) -> ModulationSettings {
@@ -1026,33 +1694,163 @@ fn spawn_monitor_thread(
     })
 }
 
-fn status_badge(status: AppStatus) -> (&'static str, egui::Color32) {
-    let color = match status {
-        AppStatus::Playing => egui::Color32::from_rgb(46, 160, 67),
-        AppStatus::TestPlaying => egui::Color32::from_rgb(155, 95, 220),
-        AppStatus::Idle => egui::Color32::from_rgb(70, 140, 220),
-        AppStatus::WaitingForTargetApp => egui::Color32::from_rgb(210, 153, 34),
-        AppStatus::Paused => egui::Color32::from_rgb(160, 160, 160),
-        AppStatus::NoTargetSelected => egui::Color32::from_rgb(218, 95, 75),
+fn status_badge(status: AppStatus) -> (&'static str, egui::Color32, egui::Color32, egui::Color32) {
+    let (dot, bg, border) = match status {
+        AppStatus::Playing => (
+            egui::Color32::from_rgb(63, 185, 80),
+            egui::Color32::from_rgb(24, 46, 33),
+            egui::Color32::from_rgb(48, 112, 65),
+        ),
+        AppStatus::TestPlaying => (
+            egui::Color32::from_rgb(165, 118, 240),
+            egui::Color32::from_rgb(41, 30, 62),
+            egui::Color32::from_rgb(104, 72, 162),
+        ),
+        AppStatus::Idle => (
+            egui::Color32::from_rgb(88, 166, 255),
+            egui::Color32::from_rgb(24, 38, 58),
+            egui::Color32::from_rgb(52, 92, 148),
+        ),
+        AppStatus::WaitingForTargetApp => (
+            egui::Color32::from_rgb(218, 165, 48),
+            egui::Color32::from_rgb(52, 42, 22),
+            egui::Color32::from_rgb(126, 98, 36),
+        ),
+        AppStatus::Paused => (
+            egui::Color32::from_rgb(148, 156, 170),
+            egui::Color32::from_rgb(38, 41, 49),
+            egui::Color32::from_rgb(76, 82, 96),
+        ),
+        AppStatus::NoTargetSelected => (
+            egui::Color32::from_rgb(242, 98, 90),
+            egui::Color32::from_rgb(56, 28, 31),
+            egui::Color32::from_rgb(146, 58, 62),
+        ),
     };
-    (status.label(), color)
+    (status.label(), dot, bg, border)
 }
 
 fn show_error_box(ui: &mut egui::Ui, message: &str, dismiss: Option<&mut bool>) {
-    let frame = egui::Frame::group(ui.style())
-        .fill(egui::Color32::from_rgb(70, 25, 25))
-        .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(200, 80, 80)));
-    frame.show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal_wrapped(|ui| {
-            ui.colored_label(egui::Color32::from_rgb(255, 210, 210), message);
+    const CLOSE_BTN_WIDTH: f32 = 56.0;
+    const GAP: f32 = 8.0;
+
+    egui::Frame::new()
+        .fill(COLOR_DANGER_BG)
+        .stroke(egui::Stroke::new(1.0, COLOR_DANGER_BORDER))
+        .corner_radius(egui::CornerRadius::same(8))
+        .inner_margin(egui::Margin::symmetric(12, 9))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            if let Some(flag) = dismiss {
+                let text_w = (ui.available_width() - CLOSE_BTN_WIDTH - GAP).max(120.0);
+                ui.horizontal_top(|ui| {
+                    ui.spacing_mut().item_spacing.x = GAP;
+                    ui.allocate_ui_with_layout(
+                        egui::vec2(text_w, 0.0),
+                        egui::Layout::top_down(egui::Align::LEFT),
+                        |ui| {
+                            ui.set_width(text_w);
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(message)
+                                        .size(12.5)
+                                        .color(COLOR_DANGER_TEXT),
+                                )
+                                .wrap(),
+                            );
+                        },
+                    );
+                    let close_btn = egui::Button::new(
+                        egui::RichText::new("閉じる")
+                            .size(11.5)
+                            .color(COLOR_DANGER_TEXT),
+                    )
+                    .fill(egui::Color32::from_rgb(78, 36, 43))
+                    .stroke(egui::Stroke::new(1.0, COLOR_DANGER_BORDER))
+                    .corner_radius(egui::CornerRadius::same(5))
+                    .min_size(egui::vec2(CLOSE_BTN_WIDTH, 22.0));
+                    if ui.add(close_btn).clicked() {
+                        *flag = true;
+                    }
+                });
+            } else {
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(message)
+                            .size(12.5)
+                            .color(COLOR_DANGER_TEXT),
+                    )
+                    .wrap(),
+                );
+            }
         });
-        if let Some(flag) = dismiss
-            && ui.small_button("閉じる").clicked()
-        {
-            *flag = true;
-        }
-    });
+}
+
+fn apply_dark_theme(ctx: &egui::Context) {
+    let mut style = (*ctx.global_style()).clone();
+
+    let mut visuals = egui::Visuals::dark();
+    visuals.panel_fill = COLOR_BG;
+    visuals.window_fill = COLOR_CARD_BG;
+    visuals.window_stroke = egui::Stroke::new(1.0, COLOR_BORDER);
+    visuals.window_corner_radius = egui::CornerRadius::same(8);
+    visuals.extreme_bg_color = COLOR_INSET_BG;
+    visuals.faint_bg_color = COLOR_INSET_BG;
+    visuals.override_text_color = Some(COLOR_TEXT_PRIMARY);
+    visuals.selection.bg_fill = COLOR_ACCENT;
+    visuals.selection.stroke = egui::Stroke::new(1.0, COLOR_ACCENT_TEXT);
+
+    let radius = egui::CornerRadius::same(6);
+    visuals.widgets.noninteractive.bg_fill = COLOR_CARD_BG;
+    visuals.widgets.noninteractive.weak_bg_fill = COLOR_INSET_BG;
+    visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, COLOR_BORDER);
+    visuals.widgets.noninteractive.fg_stroke = egui::Stroke::new(1.0, COLOR_TEXT_SECONDARY);
+    visuals.widgets.noninteractive.corner_radius = radius;
+
+    visuals.widgets.inactive.bg_fill = COLOR_CONTROL_BG;
+    visuals.widgets.inactive.weak_bg_fill = COLOR_CONTROL_BG;
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, COLOR_BORDER);
+    visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, COLOR_TEXT_PRIMARY);
+    visuals.widgets.inactive.corner_radius = radius;
+
+    visuals.widgets.hovered.bg_fill = COLOR_CONTROL_HOVER;
+    visuals.widgets.hovered.weak_bg_fill = COLOR_CONTROL_HOVER;
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, COLOR_BORDER_STRONG);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, COLOR_TEXT_PRIMARY);
+    visuals.widgets.hovered.corner_radius = radius;
+
+    visuals.widgets.active.bg_fill = COLOR_CONTROL_ACTIVE;
+    visuals.widgets.active.weak_bg_fill = COLOR_CONTROL_ACTIVE;
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, COLOR_ACCENT);
+    visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, COLOR_ACCENT_TEXT);
+    visuals.widgets.active.corner_radius = radius;
+
+    visuals.widgets.open.bg_fill = COLOR_CONTROL_HOVER;
+    visuals.widgets.open.weak_bg_fill = COLOR_CONTROL_HOVER;
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, COLOR_ACCENT);
+    visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, COLOR_TEXT_PRIMARY);
+    visuals.widgets.open.corner_radius = radius;
+
+    style.visuals = visuals;
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.combo_height = 240.0;
+    style.spacing.interact_size.y = 26.0;
+
+    style
+        .text_styles
+        .insert(egui::TextStyle::Body, egui::FontId::proportional(13.0));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Button, egui::FontId::proportional(12.5));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Small, egui::FontId::proportional(11.5));
+    style
+        .text_styles
+        .insert(egui::TextStyle::Heading, egui::FontId::proportional(15.0));
+
+    ctx.set_global_style(style);
 }
 
 fn install_japanese_font(ctx: &egui::Context) {
