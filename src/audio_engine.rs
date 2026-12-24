@@ -3,7 +3,14 @@ use std::sync::Arc;
 
 pub const FADE_IN_MS: f32 = 20.0;
 pub const FADE_OUT_MS: f32 = 80.0;
-const VOLUME_SMOOTH_MS: f32 = 15.0;
+const PARAM_SMOOTH_MS: f32 = 15.0;
+const MAX_ONE_SHOTS: usize = 4;
+
+#[derive(Debug, Clone)]
+struct OneShotVoice {
+    clip: Arc<AudioClip>,
+    position: f64,
+}
 
 #[derive(Debug, Clone)]
 pub struct LoopPlayer {
@@ -12,7 +19,14 @@ pub struct LoopPlayer {
     fade_gain: f32,
     current_volume: f32,
     target_volume: f32,
+    current_speed_volume: f32,
+    target_speed_volume: f32,
+    current_playback_rate: f32,
+    target_playback_rate: f32,
+    current_pan: f32,
+    target_pan: f32,
     playing_requested: bool,
+    one_shots: Vec<OneShotVoice>,
 }
 
 impl LoopPlayer {
@@ -24,7 +38,14 @@ impl LoopPlayer {
             fade_gain: 0.0,
             current_volume: vol,
             target_volume: vol,
+            current_speed_volume: 1.0,
+            target_speed_volume: 1.0,
+            current_playback_rate: 1.0,
+            target_playback_rate: 1.0,
+            current_pan: 0.0,
+            target_pan: 0.0,
             playing_requested: false,
+            one_shots: Vec::with_capacity(MAX_ONE_SHOTS),
         }
     }
 
@@ -36,10 +57,26 @@ impl LoopPlayer {
         self.target_volume = volume.clamp(0.0, 1.0);
     }
 
+    pub fn set_modulation(&mut self, speed_volume_gain: f32, playback_rate: f32, pan: f32) {
+        self.target_speed_volume = speed_volume_gain.clamp(0.0, 1.5);
+        self.target_playback_rate = playback_rate.clamp(0.5, 2.0);
+        self.target_pan = pan.clamp(-1.0, 1.0);
+    }
+
     pub fn set_clip(&mut self, clip: Arc<AudioClip>) {
         self.clip = clip;
         self.position = 0.0;
         self.fade_gain = 0.0;
+    }
+
+    pub fn trigger_one_shot(&mut self, clip: Arc<AudioClip>) {
+        if self.one_shots.len() >= MAX_ONE_SHOTS {
+            self.one_shots.remove(0);
+        }
+        self.one_shots.push(OneShotVoice {
+            clip,
+            position: 0.0,
+        });
     }
 
     pub fn fade_gain(&self) -> f32 {
@@ -55,11 +92,11 @@ impl LoopPlayer {
 
         let fade_in_step = 1.0 / ((FADE_IN_MS / 1000.0) * out_sample_rate as f32).max(1.0);
         let fade_out_step = 1.0 / ((FADE_OUT_MS / 1000.0) * out_sample_rate as f32).max(1.0);
-        let vol_step = 1.0 / ((VOLUME_SMOOTH_MS / 1000.0) * out_sample_rate as f32).max(1.0);
+        let param_step = 1.0 / ((PARAM_SMOOTH_MS / 1000.0) * out_sample_rate as f32).max(1.0);
 
         let frame_count = self.clip.frame_count();
         let frame_count_f64 = frame_count as f64;
-        let rate_ratio = f64::from(self.clip.sample_rate()) / f64::from(out_sample_rate);
+        let base_rate_ratio = f64::from(self.clip.sample_rate()) / f64::from(out_sample_rate);
 
         for frame in out.chunks_mut(ch) {
             if self.playing_requested {
@@ -68,22 +105,70 @@ impl LoopPlayer {
                 self.fade_gain = (self.fade_gain - fade_out_step).max(0.0);
             }
 
-            let vol_diff = self.target_volume - self.current_volume;
-            if vol_diff.abs() <= vol_step {
-                self.current_volume = self.target_volume;
-            } else {
-                self.current_volume += vol_diff.signum() * vol_step;
-            }
+            self.current_volume = approach(self.current_volume, self.target_volume, param_step);
 
+            // フェードアウト中は直前の速度連動音量・再生速度・左右パンを維持し、
+            // 停止直後の音量跳ね上がりや中央へのパン戻りを防ぐ。
+            let fading_out = !self.playing_requested && self.fade_gain > 0.0;
             if self.fade_gain <= 0.0 && !self.playing_requested {
-                frame.fill(0.0);
-                continue;
+                self.current_speed_volume = self.target_speed_volume;
+                self.current_playback_rate = self.target_playback_rate;
+                self.current_pan = self.target_pan;
+            } else if !fading_out {
+                self.current_speed_volume = approach(
+                    self.current_speed_volume,
+                    self.target_speed_volume,
+                    param_step,
+                );
+                self.current_playback_rate = approach(
+                    self.current_playback_rate,
+                    self.target_playback_rate,
+                    param_step,
+                );
+                self.current_pan = approach(self.current_pan, self.target_pan, param_step * 2.0);
             }
 
-            let (l, r) = self.sample_linear(frame_count);
-            let gain = self.fade_gain * self.current_volume;
-            let out_l = l * gain;
-            let out_r = r * gain;
+            let mut mix_l = 0.0_f32;
+            let mut mix_r = 0.0_f32;
+
+            if self.fade_gain > 0.0 || self.playing_requested {
+                let (l, r) = sample_linear_loop(&self.clip, self.position, frame_count);
+                let (pan_l, pan_r) = balance_pan_gains(self.current_pan);
+                let gain = self.fade_gain * self.current_volume * self.current_speed_volume;
+                mix_l += l * gain * pan_l;
+                mix_r += r * gain * pan_r;
+
+                self.position += base_rate_ratio * f64::from(self.current_playback_rate);
+                if self.position >= frame_count_f64 {
+                    self.position %= frame_count_f64;
+                }
+            }
+
+            if !self.one_shots.is_empty() {
+                let mut i = 0;
+                while i < self.one_shots.len() {
+                    let voice = &mut self.one_shots[i];
+                    let voice_frames = voice.clip.frame_count();
+                    if voice.position >= voice_frames as f64 {
+                        self.one_shots.remove(i);
+                        continue;
+                    }
+                    let (ol, or) = sample_linear_clamped(&voice.clip, voice.position, voice_frames);
+                    mix_l += ol * self.current_volume;
+                    mix_r += or * self.current_volume;
+
+                    let step = f64::from(voice.clip.sample_rate()) / f64::from(out_sample_rate);
+                    voice.position += step;
+                    if voice.position >= voice_frames as f64 {
+                        self.one_shots.remove(i);
+                    } else {
+                        i += 1;
+                    }
+                }
+            }
+
+            let out_l = mix_l.clamp(-1.0, 1.0);
+            let out_r = mix_r.clamp(-1.0, 1.0);
 
             if ch == 1 {
                 frame[0] = (out_l + out_r) * 0.5;
@@ -94,24 +179,48 @@ impl LoopPlayer {
                     *extra = 0.0;
                 }
             }
-
-            self.position += rate_ratio;
-            if self.position >= frame_count_f64 {
-                self.position %= frame_count_f64;
-            }
         }
     }
+}
 
-    fn sample_linear(&self, frame_count: usize) -> (f32, f32) {
-        let base_idx = (self.position.floor() as usize) % frame_count;
-        let next_idx = (base_idx + 1) % frame_count;
-        let frac = (self.position - self.position.floor()) as f32;
-
-        let (l0, r0) = self.clip.stereo_frame(base_idx);
-        let (l1, r1) = self.clip.stereo_frame(next_idx);
-
-        (l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac)
+fn approach(current: f32, target: f32, step: f32) -> f32 {
+    let diff = target - current;
+    if diff.abs() <= step {
+        target
+    } else {
+        current + diff.signum() * step
     }
+}
+
+fn balance_pan_gains(pan: f32) -> (f32, f32) {
+    let p = pan.clamp(-1.0, 1.0);
+    if p <= 0.0 {
+        (1.0, 1.0 + p)
+    } else {
+        (1.0 - p, 1.0)
+    }
+}
+
+fn sample_linear_loop(clip: &AudioClip, position: f64, frame_count: usize) -> (f32, f32) {
+    let base_idx = (position.floor() as usize) % frame_count;
+    let next_idx = (base_idx + 1) % frame_count;
+    let frac = (position - position.floor()) as f32;
+
+    let (l0, r0) = clip.stereo_frame(base_idx);
+    let (l1, r1) = clip.stereo_frame(next_idx);
+
+    (l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac)
+}
+
+fn sample_linear_clamped(clip: &AudioClip, position: f64, frame_count: usize) -> (f32, f32) {
+    let base_idx = (position.floor() as usize).min(frame_count - 1);
+    let next_idx = (base_idx + 1).min(frame_count - 1);
+    let frac = (position - position.floor()) as f32;
+
+    let (l0, r0) = clip.stereo_frame(base_idx);
+    let (l1, r1) = clip.stereo_frame(next_idx);
+
+    (l0 + (l1 - l0) * frac, r0 + (r1 - r0) * frac)
 }
 
 #[cfg(test)]
@@ -249,5 +358,114 @@ mod tests {
         player.render_interleaved(&mut after, 1, 1000);
         assert!(after[0] > 0.0 && after[0] < 0.05);
         assert!((after[24] - 0.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn stereo_pan_and_speed_volume_scale_channels_correctly() {
+        let clip = constant_clip(1.0, 100, 1000);
+        let mut player = LoopPlayer::new(clip, 1.0);
+        player.set_playing(true);
+        player.set_modulation(0.5, 1.0, -1.0);
+
+        // フェードイン + スムージングが収束するまで進める
+        let mut warmup = vec![0.0; 80];
+        player.render_interleaved(&mut warmup, 2, 1000);
+
+        let mut left_only = vec![0.0; 4];
+        player.render_interleaved(&mut left_only, 2, 1000);
+        assert!((left_only[0] - 0.5).abs() < 1e-4);
+        assert!(left_only[1].abs() < 1e-4);
+
+        // 右振り (+1.0)
+        player.set_modulation(0.8, 1.0, 1.0);
+        let mut settle = vec![0.0; 80];
+        player.render_interleaved(&mut settle, 2, 1000);
+
+        let mut right_only = vec![0.0; 4];
+        player.render_interleaved(&mut right_only, 2, 1000);
+        assert!(right_only[0].abs() < 1e-4);
+        assert!((right_only[1] - 0.8).abs() < 1e-4);
+    }
+
+    #[test]
+    fn playback_rate_modulation_advances_clip_proportionally() {
+        // 8 フレームの階段波を 2.0 倍速で再生
+        let samples = vec![0.0, 0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7];
+        let clip = Arc::new(AudioClip::from_interleaved(samples, 1, 1000).expect("clip"));
+        let mut player = LoopPlayer::new(clip, 1.0);
+        player.set_playing(true);
+        player.set_modulation(1.0, 2.0, 0.0);
+
+        // スムージング完了後、連続フレーム間の差分が 2 フレーム分 (+0.2) になることを確認
+        let mut warmup = vec![0.0; 50];
+        player.render_interleaved(&mut warmup, 1, 1000);
+
+        let mut buf = vec![0.0; 4];
+        player.render_interleaved(&mut buf, 1, 1000);
+        // 折り返しを除いた隣接サンプル差がほぼ 0.2
+        let diffs: Vec<f32> = buf.windows(2).map(|w| w[1] - w[0]).collect();
+        assert!(diffs.iter().any(|&d| (d - 0.2).abs() < 1e-3));
+    }
+
+    #[test]
+    fn one_shot_sound_plays_once_and_mixes_with_loop() {
+        let loop_clip = constant_clip(0.3, 100, 1000);
+        let sfx_clip = constant_clip(0.4, 5, 1000);
+        let mut player = LoopPlayer::new(loop_clip, 1.0);
+
+        // ループ停止中でもワンショットだけ 5 フレーム鳴ってその後無音になる
+        player.trigger_one_shot(Arc::clone(&sfx_clip));
+        let mut buf = vec![0.0; 10];
+        player.render_interleaved(&mut buf, 1, 1000);
+        for &s in &buf[..5] {
+            assert!((s - 0.4).abs() < 1e-4);
+        }
+        assert!(buf[5..].iter().all(|&s| s == 0.0));
+
+        // ループ再生中に重ねてもブツ切りせず合算（0.3 + 0.4 = 0.7）される
+        player.set_playing(true);
+        let mut warmup = vec![0.0; 30];
+        player.render_interleaved(&mut warmup, 1, 1000);
+
+        player.trigger_one_shot(sfx_clip);
+        let mut mixed = vec![0.0; 8];
+        player.render_interleaved(&mut mixed, 1, 1000);
+        for &s in &mixed[..5] {
+            assert!((s - 0.7).abs() < 1e-4);
+        }
+        for &s in &mixed[5..] {
+            assert!((s - 0.3).abs() < 1e-4);
+        }
+    }
+
+    #[test]
+    fn fade_out_keeps_previous_modulation_without_volume_spike_or_pan_jump() {
+        let clip = constant_clip(1.0, 200, 1000);
+        let mut player = LoopPlayer::new(clip, 1.0);
+        player.set_playing(true);
+        player.set_modulation(0.35, 0.8, -1.0);
+
+        // 速度音量 0.35・左パン -1.0 に収束させる
+        let mut warmup = vec![0.0; 160];
+        player.render_interleaved(&mut warmup, 2, 1000);
+
+        // 停止と同時にデフォルトモジュレーションが渡されても、フェードアウト中は
+        // 音量が跳ね上がらず左チャンネルのみ単調減少し、右チャンネルは 0 のまま
+        player.set_playing(false);
+        player.set_modulation(1.0, 1.0, 0.0);
+
+        let mut tail = vec![0.0; 200];
+        player.render_interleaved(&mut tail, 2, 1000);
+
+        let (frames, _) = tail.as_chunks::<2>();
+        let left: Vec<f32> = frames.iter().map(|f| f[0]).collect();
+        let right: Vec<f32> = frames.iter().map(|f| f[1]).collect();
+
+        assert!(left[0] <= 0.35 + 1e-4);
+        for w in left[..80].windows(2) {
+            assert!(w[1] <= w[0] + 1e-6, "volume spiked during fade out: {w:?}");
+        }
+        assert!(left[80..].iter().all(|&s| s == 0.0));
+        assert!(right.iter().all(|&s| s.abs() < 1e-5));
     }
 }

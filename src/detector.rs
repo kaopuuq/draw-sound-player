@@ -1,6 +1,10 @@
 pub const DEFAULT_INACTIVITY_GRACE_MS: u64 = 100;
 pub const DEFAULT_MIN_START_DISTANCE_PX: i32 = 8;
 
+const MIN_SPEED_PX_PER_SEC: f32 = 80.0;
+const MAX_SPEED_PX_PER_SEC: f32 = 1400.0;
+const SPEED_SMOOTH_ALPHA: f32 = 0.3;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AppStatus {
     NoTargetSelected,
@@ -8,6 +12,7 @@ pub enum AppStatus {
     WaitingForTargetApp,
     Idle,
     Playing,
+    TestPlaying,
 }
 
 impl AppStatus {
@@ -18,6 +23,30 @@ impl AppStatus {
             Self::WaitingForTargetApp => "対象ソフト待機中",
             Self::Idle => "待機中",
             Self::Playing => "再生中",
+            Self::TestPlaying => "テスト再生中",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct ModulationSettings {
+    pub speed_volume_enabled: bool,
+    pub speed_volume_strength: f32,
+    pub speed_pitch_enabled: bool,
+    pub speed_pitch_strength: f32,
+    pub pan_enabled: bool,
+    pub pan_strength: f32,
+}
+
+impl Default for ModulationSettings {
+    fn default() -> Self {
+        Self {
+            speed_volume_enabled: true,
+            speed_volume_strength: 0.5,
+            speed_pitch_enabled: true,
+            speed_pitch_strength: 0.5,
+            pan_enabled: true,
+            pan_strength: 0.6,
         }
     }
 }
@@ -30,14 +59,30 @@ pub struct InputSnapshot {
     pub left_button_down: bool,
     pub cursor_pos: (i32, i32),
     pub in_client_area: bool,
+    pub client_rect_x_range: Option<(i32, i32)>,
     pub in_window_move_or_menu: bool,
     pub is_ui_cursor: bool,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct DetectorOutput {
     pub status: AppStatus,
     pub should_play: bool,
+    pub speed_volume_gain: f32,
+    pub playback_rate: f32,
+    pub pan: f32,
+}
+
+impl DetectorOutput {
+    fn silent(status: AppStatus) -> Self {
+        Self {
+            status,
+            should_play: false,
+            speed_volume_gain: 1.0,
+            playback_rate: 1.0,
+            pan: 0.0,
+        }
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -48,12 +93,16 @@ pub struct DrawingDetector {
     paused: bool,
     audio_available: bool,
     ignore_ui_cursor: bool,
+    test_playing: bool,
+    modulation: ModulationSettings,
     was_button_down: bool,
     stroke_origin_valid: bool,
     stroke_activated: bool,
     press_origin: Option<(i32, i32)>,
     last_cursor_pos: Option<(i32, i32)>,
+    last_sample_ms: Option<u64>,
     last_move_ms: Option<u64>,
+    smoothed_speed: Option<f32>,
 }
 
 impl DrawingDetector {
@@ -65,12 +114,16 @@ impl DrawingDetector {
             paused: false,
             audio_available: true,
             ignore_ui_cursor: true,
+            test_playing: false,
+            modulation: ModulationSettings::default(),
             was_button_down: false,
             stroke_origin_valid: false,
             stroke_activated: false,
             press_origin: None,
             last_cursor_pos: None,
+            last_sample_ms: None,
             last_move_ms: None,
+            smoothed_speed: None,
         }
     }
 
@@ -100,49 +153,67 @@ impl DrawingDetector {
         }
     }
 
+    pub fn set_test_playing(&mut self, enabled: bool) {
+        if self.test_playing != enabled {
+            self.test_playing = enabled;
+            self.reset_stroke();
+        }
+    }
+
+    pub fn set_modulation(&mut self, settings: ModulationSettings) {
+        self.modulation = ModulationSettings {
+            speed_volume_enabled: settings.speed_volume_enabled,
+            speed_volume_strength: settings.speed_volume_strength.clamp(0.0, 1.0),
+            speed_pitch_enabled: settings.speed_pitch_enabled,
+            speed_pitch_strength: settings.speed_pitch_strength.clamp(0.0, 1.0),
+            pan_enabled: settings.pan_enabled,
+            pan_strength: settings.pan_strength.clamp(0.0, 1.0),
+        };
+    }
+
     pub fn is_paused(&self) -> bool {
         self.paused
     }
 
     pub fn update(&mut self, snapshot: InputSnapshot) -> DetectorOutput {
+        // R12: テスト再生中は一時停止・対象未選択・未起動にかかわらず再生する（音声出力不可時は待機を維持）
+        if self.test_playing {
+            self.reset_stroke();
+            if !self.audio_available {
+                return DetectorOutput::silent(AppStatus::Idle);
+            }
+            return DetectorOutput {
+                status: AppStatus::TestPlaying,
+                should_play: true,
+                speed_volume_gain: 1.0,
+                playback_rate: 1.0,
+                pan: 0.0,
+            };
+        }
+
         if self.paused {
             self.reset_stroke();
-            return DetectorOutput {
-                status: AppStatus::Paused,
-                should_play: false,
-            };
+            return DetectorOutput::silent(AppStatus::Paused);
         }
 
         if !self.target_selected {
             self.reset_stroke();
-            return DetectorOutput {
-                status: AppStatus::NoTargetSelected,
-                should_play: false,
-            };
+            return DetectorOutput::silent(AppStatus::NoTargetSelected);
         }
 
         if !snapshot.target_running {
             self.reset_stroke();
-            return DetectorOutput {
-                status: AppStatus::WaitingForTargetApp,
-                should_play: false,
-            };
+            return DetectorOutput::silent(AppStatus::WaitingForTargetApp);
         }
 
         if !self.audio_available {
             self.reset_stroke();
-            return DetectorOutput {
-                status: AppStatus::Idle,
-                should_play: false,
-            };
+            return DetectorOutput::silent(AppStatus::Idle);
         }
 
         if !snapshot.target_is_foreground || !snapshot.left_button_down {
             self.reset_stroke();
-            return DetectorOutput {
-                status: AppStatus::Idle,
-                should_play: false,
-            };
+            return DetectorOutput::silent(AppStatus::Idle);
         }
 
         let can_draw_here = snapshot.in_client_area
@@ -155,28 +226,38 @@ impl DrawingDetector {
             self.stroke_activated = false;
             self.press_origin = Some(snapshot.cursor_pos);
             self.last_cursor_pos = Some(snapshot.cursor_pos);
+            self.last_sample_ms = Some(snapshot.now_ms);
             self.last_move_ms = None;
-            return DetectorOutput {
-                status: AppStatus::Idle,
-                should_play: false,
-            };
+            self.smoothed_speed = None;
+            return DetectorOutput::silent(AppStatus::Idle);
         }
 
         if !self.stroke_origin_valid {
             self.last_cursor_pos = Some(snapshot.cursor_pos);
-            return DetectorOutput {
-                status: AppStatus::Idle,
-                should_play: false,
-            };
+            self.last_sample_ms = Some(snapshot.now_ms);
+            return DetectorOutput::silent(AppStatus::Idle);
         }
 
         if !can_draw_here {
             self.last_move_ms = None;
             self.last_cursor_pos = Some(snapshot.cursor_pos);
-            return DetectorOutput {
-                status: AppStatus::Idle,
-                should_play: false,
-            };
+            self.last_sample_ms = Some(snapshot.now_ms);
+            return DetectorOutput::silent(AppStatus::Idle);
+        }
+
+        // 瞬間速度を更新
+        if let (Some(prev_pos), Some(prev_ms)) = (self.last_cursor_pos, self.last_sample_ms) {
+            let dt_ms = snapshot.now_ms.saturating_sub(prev_ms);
+            if dt_ms > 0 {
+                let dist = (distance_squared(prev_pos, snapshot.cursor_pos) as f64).sqrt() as f32;
+                let inst_speed = dist / (dt_ms as f32 / 1000.0);
+                self.smoothed_speed = Some(match self.smoothed_speed {
+                    Some(prev) => {
+                        prev * (1.0 - SPEED_SMOOTH_ALPHA) + inst_speed * SPEED_SMOOTH_ALPHA
+                    }
+                    None => inst_speed,
+                });
+            }
         }
 
         if !self.stroke_activated {
@@ -191,6 +272,7 @@ impl DrawingDetector {
             self.last_move_ms = Some(snapshot.now_ms);
         }
         self.last_cursor_pos = Some(snapshot.cursor_pos);
+        self.last_sample_ms = Some(snapshot.now_ms);
 
         let is_moving = self.stroke_activated
             && self
@@ -198,15 +280,53 @@ impl DrawingDetector {
                 .is_some_and(|t| snapshot.now_ms.saturating_sub(t) <= self.inactivity_grace_ms);
 
         if is_moving {
+            let speed = self.smoothed_speed.unwrap_or(0.0);
+            let norm = ((speed - MIN_SPEED_PX_PER_SEC)
+                / (MAX_SPEED_PX_PER_SEC - MIN_SPEED_PX_PER_SEC))
+                .clamp(0.0, 1.0);
+
+            let speed_volume_gain = if self.modulation.speed_volume_enabled
+                && self.modulation.speed_volume_strength > 0.0
+            {
+                let min_gain = 1.0 - 0.65 * self.modulation.speed_volume_strength;
+                min_gain + (1.0 - min_gain) * norm
+            } else {
+                1.0
+            };
+
+            let playback_rate = if self.modulation.speed_pitch_enabled
+                && self.modulation.speed_pitch_strength > 0.0
+            {
+                let min_rate = 1.0 - 0.25 * self.modulation.speed_pitch_strength;
+                let max_rate = 1.0 + 0.35 * self.modulation.speed_pitch_strength;
+                min_rate + (max_rate - min_rate) * norm
+            } else {
+                1.0
+            };
+
+            let pan = if self.modulation.pan_enabled && self.modulation.pan_strength > 0.0 {
+                if let Some((left, right)) = snapshot.client_rect_x_range
+                    && right > left
+                {
+                    let t = ((snapshot.cursor_pos.0 - left) as f32 / (right - left) as f32)
+                        .clamp(0.0, 1.0);
+                    (t * 2.0 - 1.0) * self.modulation.pan_strength
+                } else {
+                    0.0
+                }
+            } else {
+                0.0
+            };
+
             DetectorOutput {
                 status: AppStatus::Playing,
                 should_play: true,
+                speed_volume_gain,
+                playback_rate,
+                pan,
             }
         } else {
-            DetectorOutput {
-                status: AppStatus::Idle,
-                should_play: false,
-            }
+            DetectorOutput::silent(AppStatus::Idle)
         }
     }
 
@@ -216,7 +336,9 @@ impl DrawingDetector {
         self.stroke_activated = false;
         self.press_origin = None;
         self.last_cursor_pos = None;
+        self.last_sample_ms = None;
         self.last_move_ms = None;
+        self.smoothed_speed = None;
     }
 }
 
@@ -244,6 +366,7 @@ mod tests {
             left_button_down: down,
             cursor_pos: pos,
             in_client_area: true,
+            client_rect_x_range: Some((0, 1000)),
             in_window_move_or_menu: false,
             is_ui_cursor: false,
         }
@@ -510,5 +633,110 @@ mod tests {
         let paused = d.update(snap(30, true, true, true, (20, 20)));
         assert_eq!(paused.status, AppStatus::Paused);
         assert!(!paused.should_play);
+    }
+
+    #[test]
+    fn speed_modulation_scales_volume_and_rate_and_respects_disable() {
+        let mut d = DrawingDetector::new(100);
+        d.set_target_selected(true);
+        d.set_modulation(ModulationSettings {
+            speed_volume_enabled: true,
+            speed_volume_strength: 1.0,
+            speed_pitch_enabled: true,
+            speed_pitch_strength: 1.0,
+            pan_enabled: false,
+            pan_strength: 0.0,
+        });
+
+        // ゆっくり描く（100ms で 10px = 100 px/s）
+        d.update(snap(0, true, true, true, (100, 100)));
+        let slow = d.update(snap(100, true, true, true, (110, 100)));
+        assert!(slow.should_play);
+
+        // 速く描く（10ms で 30px = 3000 px/s）
+        d.update(snap(120, true, true, false, (110, 100)));
+        d.update(snap(130, true, true, true, (100, 100)));
+        let fast = d.update(snap(140, true, true, true, (130, 100)));
+        assert!(fast.should_play);
+
+        assert!(fast.speed_volume_gain > slow.speed_volume_gain);
+        assert!(fast.playback_rate > slow.playback_rate);
+
+        // OFF にすると常に 1.0 になる
+        d.set_modulation(ModulationSettings {
+            speed_volume_enabled: false,
+            speed_volume_strength: 1.0,
+            speed_pitch_enabled: false,
+            speed_pitch_strength: 1.0,
+            pan_enabled: false,
+            pan_strength: 0.0,
+        });
+        let flat = d.update(snap(150, true, true, true, (160, 100)));
+        assert!((flat.speed_volume_gain - 1.0).abs() < 1e-4);
+        assert!((flat.playback_rate - 1.0).abs() < 1e-4);
+    }
+
+    #[test]
+    fn horizontal_cursor_position_controls_stereo_pan_with_strength() {
+        let mut d = DrawingDetector::new(100);
+        d.set_target_selected(true);
+        d.set_modulation(ModulationSettings {
+            speed_volume_enabled: false,
+            speed_volume_strength: 0.0,
+            speed_pitch_enabled: false,
+            speed_pitch_strength: 0.0,
+            pan_enabled: true,
+            pan_strength: 0.6,
+        });
+
+        // 左端 (x = 0 / 1000) -> -0.6
+        d.update(snap(0, true, true, true, (20, 100)));
+        let left = d.update(snap(10, true, true, true, (0, 100)));
+        assert!((left.pan - (-0.6)).abs() < 1e-4);
+
+        // 中央 (x = 500 / 1000) -> 0.0
+        let center = d.update(snap(20, true, true, true, (500, 100)));
+        assert!(center.pan.abs() < 1e-4);
+
+        // 右端 (x = 1000 / 1000) -> +0.6
+        let right = d.update(snap(30, true, true, true, (1000, 100)));
+        assert!((right.pan - 0.6).abs() < 1e-4);
+
+        // OFF 時は常に 0.0
+        d.set_modulation(ModulationSettings {
+            pan_enabled: false,
+            pan_strength: 1.0,
+            ..ModulationSettings::default()
+        });
+        let centered = d.update(snap(40, true, true, true, (950, 100)));
+        assert!(centered.pan.abs() < 1e-4);
+    }
+
+    #[test]
+    fn test_playback_works_without_target_or_while_paused_but_respects_audio_error() {
+        let mut d = DrawingDetector::new(100);
+        d.set_paused(true);
+        d.set_test_playing(true);
+
+        // 対象未選択・未起動・一時停止中でもテスト再生中になり、中央・等速・標準音量
+        let out = d.update(snap(0, false, false, false, (50, 50)));
+        assert_eq!(out.status, AppStatus::TestPlaying);
+        assert!(out.should_play);
+        assert!((out.speed_volume_gain - 1.0).abs() < 1e-4);
+        assert!((out.playback_rate - 1.0).abs() < 1e-4);
+        assert!(out.pan.abs() < 1e-4);
+
+        // 音声出力が利用不可のときはテスト再生中にならず待機を維持（R12）
+        d.set_audio_available(false);
+        let err_out = d.update(snap(10, false, false, false, (50, 50)));
+        assert_eq!(err_out.status, AppStatus::Idle);
+        assert!(!err_out.should_play);
+
+        // テスト再生を止めると通常の一時停止状態へ戻る
+        d.set_audio_available(true);
+        d.set_test_playing(false);
+        let back = d.update(snap(20, false, false, false, (50, 50)));
+        assert_eq!(back.status, AppStatus::Paused);
+        assert!(!back.should_play);
     }
 }

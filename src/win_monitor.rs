@@ -1,5 +1,6 @@
 use crate::detector::InputSnapshot;
 use crate::platform::{RunningApp, exe_names_equal, normalize_running_apps};
+use crate::tools::{KeyPressSnapshot, ShortcutKey};
 use std::mem::size_of;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -8,7 +9,9 @@ use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Threading::{
     OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
-use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON};
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CONTROL, VK_LBUTTON, VK_MENU, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, EnumWindows, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
     GUI_SYSTEMMENUMODE, GUITHREADINFO, GWL_EXSTYLE, GetClientRect, GetCursorInfo, GetCursorPos,
@@ -46,6 +49,30 @@ pub fn list_running_apps() -> Vec<RunningApp> {
         let _ = EnumWindows(Some(enum_windows_collect), LPARAM(ptr));
     }
     normalize_running_apps(raw, current_process_exe_name().as_deref())
+}
+
+pub fn poll_shortcut_keys(watched_keys: &[ShortcutKey]) -> KeyPressSnapshot {
+    if watched_keys.is_empty() {
+        return KeyPressSnapshot::default();
+    }
+
+    let ctrl = is_vk_down(VK_CONTROL.0);
+    let alt = is_vk_down(VK_MENU.0);
+    let shift = is_vk_down(VK_SHIFT.0);
+
+    let mut pressed_keys = Vec::new();
+    for &key in watched_keys {
+        if is_vk_down(key.vk_code()) && !pressed_keys.contains(&key) {
+            pressed_keys.push(key);
+        }
+    }
+
+    KeyPressSnapshot {
+        ctrl,
+        alt,
+        shift,
+        pressed_keys,
+    }
 }
 
 pub struct WindowMonitor {
@@ -93,6 +120,7 @@ impl WindowMonitor {
                 left_button_down: false,
                 cursor_pos,
                 in_client_area: false,
+                client_rect_x_range: None,
                 in_window_move_or_menu: false,
                 is_ui_cursor: false,
             };
@@ -118,17 +146,24 @@ impl WindowMonitor {
             }
         }
 
-        let (left_button_down, in_client_area, in_window_move_or_menu, is_ui_cursor) =
-            if let Some(hwnd) = fg_target_hwnd {
-                (
-                    is_left_button_down(),
-                    is_point_in_client_area(hwnd, cursor_pos),
-                    is_window_in_move_or_menu(hwnd),
-                    is_current_cursor_ui(&self.ui_cursors),
-                )
-            } else {
-                (false, false, false, false)
-            };
+        let (
+            left_button_down,
+            in_client_area,
+            client_rect_x_range,
+            in_window_move_or_menu,
+            is_ui_cursor,
+        ) = if let Some(hwnd) = fg_target_hwnd {
+            let (in_client, x_range) = client_area_info(hwnd, cursor_pos);
+            (
+                is_vk_down(VK_LBUTTON.0),
+                in_client,
+                x_range,
+                is_window_in_move_or_menu(hwnd),
+                is_current_cursor_ui(&self.ui_cursors),
+            )
+        } else {
+            (false, false, None, false, false)
+        };
 
         InputSnapshot {
             now_ms,
@@ -137,6 +172,7 @@ impl WindowMonitor {
             left_button_down,
             cursor_pos,
             in_client_area,
+            client_rect_x_range,
             in_window_move_or_menu,
             is_ui_cursor,
         }
@@ -183,14 +219,14 @@ fn is_current_cursor_ui(ui_cursors: &[HCURSOR]) -> bool {
     ui_cursors.contains(&info.hCursor)
 }
 
-fn is_point_in_client_area(hwnd: HWND, pos: (i32, i32)) -> bool {
+fn client_area_info(hwnd: HWND, pos: (i32, i32)) -> (bool, Option<(i32, i32)>) {
     let mut rect = RECT::default();
     // SAFETY: 有効な RECT へのポインタを渡す。
     if unsafe { GetClientRect(hwnd, &mut rect) }.is_err() {
-        return false;
+        return (false, None);
     }
     if rect.right <= rect.left || rect.bottom <= rect.top {
-        return false;
+        return (false, None);
     }
 
     let mut top_left = POINT {
@@ -207,10 +243,14 @@ fn is_point_in_client_area(hwnd: HWND, pos: (i32, i32)) -> bool {
             && ClientToScreen(hwnd, &mut bottom_right).as_bool()
     };
     if !ok {
-        return false;
+        return (false, None);
     }
 
-    pos.0 >= top_left.x && pos.0 < bottom_right.x && pos.1 >= top_left.y && pos.1 < bottom_right.y
+    let in_area = pos.0 >= top_left.x
+        && pos.0 < bottom_right.x
+        && pos.1 >= top_left.y
+        && pos.1 < bottom_right.y;
+    (in_area, Some((top_left.x, bottom_right.x)))
 }
 
 fn is_window_in_move_or_menu(hwnd: HWND) -> bool {
@@ -364,9 +404,9 @@ fn exe_name_for_hwnd(hwnd: HWND) -> Option<String> {
         .map(|name| name.to_string_lossy().into_owned())
 }
 
-fn is_left_button_down() -> bool {
-    // SAFETY: 左マウスボタンの現在状態を取得する。
-    let state = unsafe { GetAsyncKeyState(i32::from(VK_LBUTTON.0)) };
+fn is_vk_down(vk: u16) -> bool {
+    // SAFETY: 指定仮想キーの現在状態を取得する。
+    let state = unsafe { GetAsyncKeyState(i32::from(vk)) };
     (state as u16 & 0x8000) != 0
 }
 

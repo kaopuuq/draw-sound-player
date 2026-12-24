@@ -3,6 +3,7 @@ pub mod audio_engine;
 pub mod config;
 pub mod detector;
 pub mod platform;
+pub mod tools;
 
 #[cfg(windows)]
 pub mod app;

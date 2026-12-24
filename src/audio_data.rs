@@ -1,3 +1,4 @@
+use crate::tools::SwitchSoundSetting;
 use hound::{SampleFormat, WavReader};
 use std::fmt;
 use std::fs;
@@ -6,6 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub const DEFAULT_WAV_BYTES: &[u8] = include_bytes!("../assets/default_draw.wav");
+pub const DEFAULT_SWITCH_WAV_BYTES: &[u8] = include_bytes!("../assets/default_switch.wav");
 
 #[derive(Debug, Clone)]
 pub struct AudioClip {
@@ -98,6 +100,13 @@ pub fn default_audio_clip() -> Arc<AudioClip> {
     Arc::new(
         load_wav_from_bytes(DEFAULT_WAV_BYTES)
             .expect("bundled default_draw.wav must be a valid WAV asset"),
+    )
+}
+
+pub fn default_switch_clip() -> Arc<AudioClip> {
+    Arc::new(
+        load_wav_from_bytes(DEFAULT_SWITCH_WAV_BYTES)
+            .expect("bundled default_switch.wav must be a valid WAV asset"),
     )
 }
 
@@ -217,6 +226,45 @@ pub fn resolve_audio_source(custom_path: Option<&Path>) -> ResolvedAudio {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct ResolvedSwitchSound {
+    pub clip: Option<Arc<AudioClip>>,
+    pub effective_setting: SwitchSoundSetting,
+    pub error_message: Option<String>,
+    pub fell_back_to_default: bool,
+}
+
+pub fn resolve_switch_sound(setting: &SwitchSoundSetting) -> ResolvedSwitchSound {
+    match setting {
+        SwitchSoundSetting::None => ResolvedSwitchSound {
+            clip: None,
+            effective_setting: SwitchSoundSetting::None,
+            error_message: None,
+            fell_back_to_default: false,
+        },
+        SwitchSoundSetting::Default => ResolvedSwitchSound {
+            clip: Some(default_switch_clip()),
+            effective_setting: SwitchSoundSetting::Default,
+            error_message: None,
+            fell_back_to_default: false,
+        },
+        SwitchSoundSetting::Custom(path) => match load_wav_from_path(path) {
+            Ok(clip) => ResolvedSwitchSound {
+                clip: Some(Arc::new(clip)),
+                effective_setting: SwitchSoundSetting::Custom(path.clone()),
+                error_message: None,
+                fell_back_to_default: false,
+            },
+            Err(err) => ResolvedSwitchSound {
+                clip: Some(default_switch_clip()),
+                effective_setting: SwitchSoundSetting::Default,
+                error_message: Some(format!("{err}。標準効果音に戻しました。")),
+                fell_back_to_default: true,
+            },
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -251,6 +299,29 @@ mod tests {
         assert_eq!(clip.channels(), 1);
         assert_eq!(clip.sample_rate(), 44_100);
         assert!(clip.frame_count() > 44_100);
+
+        let switch_clip = default_switch_clip();
+        assert_eq!(switch_clip.channels(), 1);
+        assert_eq!(switch_clip.sample_rate(), 44_100);
+        assert!(switch_clip.frame_count() > 0);
+    }
+
+    #[test]
+    fn switch_sound_resolution_handles_none_default_and_fallback() {
+        let none = resolve_switch_sound(&SwitchSoundSetting::None);
+        assert!(none.clip.is_none());
+        assert!(!none.fell_back_to_default);
+
+        let def = resolve_switch_sound(&SwitchSoundSetting::Default);
+        assert!(def.clip.is_some());
+        assert!(!def.fell_back_to_default);
+
+        let missing_path = unique_temp_file("missing_switch.wav");
+        let fallback = resolve_switch_sound(&SwitchSoundSetting::Custom(missing_path));
+        assert!(fallback.fell_back_to_default);
+        assert!(fallback.clip.is_some());
+        assert_eq!(fallback.effective_setting, SwitchSoundSetting::Default);
+        assert!(fallback.error_message.is_some());
     }
 
     #[test]

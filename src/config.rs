@@ -1,9 +1,13 @@
+use crate::tools::{ToolPreset, sanitize_tools};
 use serde::{Deserialize, Serialize};
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 pub const DEFAULT_VOLUME_PERCENT: u8 = 20;
+pub const DEFAULT_SPEED_VOLUME_STRENGTH: u8 = 50;
+pub const DEFAULT_SPEED_PITCH_STRENGTH: u8 = 50;
+pub const DEFAULT_PAN_STRENGTH: u8 = 60;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppConfig {
@@ -11,20 +15,49 @@ pub struct AppConfig {
     pub target_exe: Option<String>,
     #[serde(default)]
     pub target_display_name: Option<String>,
-    #[serde(default)]
+    /// 旧バージョンからの移行専用フィールド（新規保存時は `tools` に格納する）
+    #[serde(default, skip_serializing)]
     pub custom_wav_path: Option<PathBuf>,
     #[serde(default = "default_volume_percent")]
     pub volume_percent: u8,
-    #[serde(default = "default_ignore_ui_cursor")]
+    #[serde(default = "default_true")]
     pub ignore_ui_cursor: bool,
+    #[serde(default = "default_true")]
+    pub speed_volume_enabled: bool,
+    #[serde(default = "default_speed_volume_strength")]
+    pub speed_volume_strength: u8,
+    #[serde(default = "default_true")]
+    pub speed_pitch_enabled: bool,
+    #[serde(default = "default_speed_pitch_strength")]
+    pub speed_pitch_strength: u8,
+    #[serde(default = "default_true")]
+    pub pan_enabled: bool,
+    #[serde(default = "default_pan_strength")]
+    pub pan_strength: u8,
+    #[serde(default)]
+    pub tools: Vec<ToolPreset>,
+    #[serde(default)]
+    pub active_tool_index: usize,
 }
 
 fn default_volume_percent() -> u8 {
     DEFAULT_VOLUME_PERCENT
 }
 
-fn default_ignore_ui_cursor() -> bool {
+fn default_true() -> bool {
     true
+}
+
+fn default_speed_volume_strength() -> u8 {
+    DEFAULT_SPEED_VOLUME_STRENGTH
+}
+
+fn default_speed_pitch_strength() -> u8 {
+    DEFAULT_SPEED_PITCH_STRENGTH
+}
+
+fn default_pan_strength() -> u8 {
+    DEFAULT_PAN_STRENGTH
 }
 
 impl Default for AppConfig {
@@ -35,6 +68,14 @@ impl Default for AppConfig {
             custom_wav_path: None,
             volume_percent: DEFAULT_VOLUME_PERCENT,
             ignore_ui_cursor: true,
+            speed_volume_enabled: true,
+            speed_volume_strength: DEFAULT_SPEED_VOLUME_STRENGTH,
+            speed_pitch_enabled: true,
+            speed_pitch_strength: DEFAULT_SPEED_PITCH_STRENGTH,
+            pan_enabled: true,
+            pan_strength: DEFAULT_PAN_STRENGTH,
+            tools: vec![ToolPreset::default_preset()],
+            active_tool_index: 0,
         }
     }
 }
@@ -42,6 +83,10 @@ impl Default for AppConfig {
 impl AppConfig {
     pub fn sanitized(mut self) -> Self {
         self.volume_percent = self.volume_percent.min(100);
+        self.speed_volume_strength = self.speed_volume_strength.min(100);
+        self.speed_pitch_strength = self.speed_pitch_strength.min(100);
+        self.pan_strength = self.pan_strength.min(100);
+
         self.target_exe = self
             .target_exe
             .map(|s| s.trim().to_string())
@@ -54,12 +99,24 @@ impl AppConfig {
                 .map(|s| s.trim().to_string())
                 .filter(|s| !s.is_empty());
         }
-        self.custom_wav_path = self.custom_wav_path.filter(|p| !p.as_os_str().is_empty());
+
+        let legacy_wav = self
+            .custom_wav_path
+            .take()
+            .filter(|p| !p.as_os_str().is_empty());
+        self.tools = sanitize_tools(self.tools, legacy_wav);
+        if self.active_tool_index >= self.tools.len() {
+            self.active_tool_index = 0;
+        }
         self
     }
 
     pub fn volume_gain(&self) -> f32 {
         f32::from(self.volume_percent.min(100)) / 100.0
+    }
+
+    pub fn active_tool(&self) -> &ToolPreset {
+        &self.tools[self.active_tool_index.min(self.tools.len() - 1)]
     }
 }
 
@@ -117,6 +174,7 @@ pub fn save_config(path: &Path, config: &AppConfig) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tools::{ModifierKey, Shortcut, ShortcutKey, SwitchSoundSetting};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_path(label: &str) -> PathBuf {
@@ -135,24 +193,81 @@ mod tests {
         let result = load_config(&path);
         assert_eq!(result.config, AppConfig::default());
         assert_eq!(result.config.volume_percent, 20);
+        assert!(result.config.speed_volume_enabled);
+        assert_eq!(result.config.speed_volume_strength, 50);
+        assert!(result.config.speed_pitch_enabled);
+        assert_eq!(result.config.speed_pitch_strength, 50);
+        assert!(result.config.pan_enabled);
+        assert_eq!(result.config.pan_strength, 60);
+        assert_eq!(result.config.tools.len(), 1);
         assert!(result.warning.is_none());
     }
 
     #[test]
-    fn save_and_load_roundtrip_preserves_settings() {
+    fn save_and_load_roundtrip_preserves_all_settings_and_tools() {
         let path = unique_temp_path("roundtrip");
         let config = AppConfig {
             target_exe: Some("CLIPStudioPaint.exe".to_string()),
             target_display_name: Some("CLIP STUDIO PAINT".to_string()),
-            custom_wav_path: Some(PathBuf::from("C:/sounds/pencil.wav")),
+            custom_wav_path: None,
             volume_percent: 65,
             ignore_ui_cursor: false,
+            speed_volume_enabled: false,
+            speed_volume_strength: 30,
+            speed_pitch_enabled: true,
+            speed_pitch_strength: 75,
+            pan_enabled: true,
+            pan_strength: 40,
+            tools: vec![
+                ToolPreset {
+                    name: "Gペン".to_string(),
+                    custom_wav_path: Some(PathBuf::from("C:/sounds/gpen.wav")),
+                    shortcut: Some(Shortcut {
+                        modifier: ModifierKey::None,
+                        key: ShortcutKey::P,
+                    }),
+                    switch_sound: SwitchSoundSetting::Default,
+                },
+                ToolPreset {
+                    name: "水彩".to_string(),
+                    custom_wav_path: Some(PathBuf::from("C:/sounds/watercolor.wav")),
+                    shortcut: Some(Shortcut {
+                        modifier: ModifierKey::Ctrl,
+                        key: ShortcutKey::B,
+                    }),
+                    switch_sound: SwitchSoundSetting::Custom(PathBuf::from("C:/sounds/swish.wav")),
+                },
+            ],
+            active_tool_index: 1,
         };
 
         save_config(&path, &config).expect("save should succeed");
         let loaded = load_config(&path);
         assert_eq!(loaded.config, config);
         assert!(loaded.warning.is_none());
+
+        let _ = fs::remove_dir_all(path.parent().expect("has parent"));
+    }
+
+    #[test]
+    fn legacy_config_migrates_custom_wav_to_default_tool() {
+        let path = unique_temp_path("legacy");
+        fs::create_dir_all(path.parent().expect("has parent")).expect("mkdir");
+        fs::write(
+            &path,
+            r#"{"target_exe":"mspaint.exe","custom_wav_path":"C:/old/pencil.wav","volume_percent":35}"#,
+        )
+        .expect("write");
+
+        let loaded = load_config(&path);
+        assert!(loaded.warning.is_none());
+        assert_eq!(loaded.config.volume_percent, 35);
+        assert_eq!(loaded.config.tools.len(), 1);
+        assert_eq!(
+            loaded.config.tools[0].custom_wav_path,
+            Some(PathBuf::from("C:/old/pencil.wav"))
+        );
+        assert_eq!(loaded.config.active_tool_index, 0);
 
         let _ = fs::remove_dir_all(path.parent().expect("has parent"));
     }
@@ -171,21 +286,25 @@ mod tests {
     }
 
     #[test]
-    fn out_of_range_volume_and_blank_strings_are_sanitized() {
+    fn out_of_range_values_and_blank_strings_are_sanitized() {
         let path = unique_temp_path("sanitize");
         fs::create_dir_all(path.parent().expect("has parent")).expect("mkdir");
         fs::write(
             &path,
-            r#"{"target_exe":"   ","target_display_name":"Foo","custom_wav_path":"","volume_percent":250}"#,
+            r#"{"target_exe":"   ","target_display_name":"Foo","custom_wav_path":"","volume_percent":250,"speed_volume_strength":150,"speed_pitch_strength":200,"pan_strength":180,"active_tool_index":99}"#,
         )
         .expect("write");
 
         let loaded = load_config(&path);
         assert_eq!(loaded.config.volume_percent, 100);
+        assert_eq!(loaded.config.speed_volume_strength, 100);
+        assert_eq!(loaded.config.speed_pitch_strength, 100);
+        assert_eq!(loaded.config.pan_strength, 100);
+        assert_eq!(loaded.config.active_tool_index, 0);
         assert!(loaded.config.ignore_ui_cursor);
         assert!(loaded.config.target_exe.is_none());
         assert!(loaded.config.target_display_name.is_none());
-        assert!(loaded.config.custom_wav_path.is_none());
+        assert!(loaded.config.tools[0].custom_wav_path.is_none());
         assert!(loaded.warning.is_none());
 
         let _ = fs::remove_dir_all(path.parent().expect("has parent"));

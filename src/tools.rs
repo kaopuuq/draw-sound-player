@@ -1,0 +1,595 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::fmt;
+use std::path::PathBuf;
+
+pub const DEFAULT_TOOL_NAME: &str = "標準ツール";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+pub enum ModifierKey {
+    #[default]
+    None,
+    Ctrl,
+    Alt,
+    Shift,
+}
+
+impl ModifierKey {
+    pub const ALL: &'static [Self] = &[Self::None, Self::Ctrl, Self::Alt, Self::Shift];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "なし",
+            Self::Ctrl => "Ctrl",
+            Self::Alt => "Alt",
+            Self::Shift => "Shift",
+        }
+    }
+
+    pub fn matches(self, ctrl: bool, alt: bool, shift: bool) -> bool {
+        match self {
+            Self::None => !ctrl && !alt && !shift,
+            Self::Ctrl => ctrl && !alt && !shift,
+            Self::Alt => !ctrl && alt && !shift,
+            Self::Shift => !ctrl && !alt && shift,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum ShortcutKey {
+    A,
+    B,
+    C,
+    D,
+    E,
+    F,
+    G,
+    H,
+    I,
+    J,
+    K,
+    L,
+    M,
+    N,
+    O,
+    P,
+    Q,
+    R,
+    S,
+    T,
+    U,
+    V,
+    W,
+    X,
+    Y,
+    Z,
+    Digit0,
+    Digit1,
+    Digit2,
+    Digit3,
+    Digit4,
+    Digit5,
+    Digit6,
+    Digit7,
+    Digit8,
+    Digit9,
+    F1,
+    F2,
+    F3,
+    F4,
+    F5,
+    F6,
+    F7,
+    F8,
+    F9,
+    F10,
+    F11,
+    F12,
+}
+
+impl ShortcutKey {
+    pub const ALL: &'static [Self] = &[
+        Self::A,
+        Self::B,
+        Self::C,
+        Self::D,
+        Self::E,
+        Self::F,
+        Self::G,
+        Self::H,
+        Self::I,
+        Self::J,
+        Self::K,
+        Self::L,
+        Self::M,
+        Self::N,
+        Self::O,
+        Self::P,
+        Self::Q,
+        Self::R,
+        Self::S,
+        Self::T,
+        Self::U,
+        Self::V,
+        Self::W,
+        Self::X,
+        Self::Y,
+        Self::Z,
+        Self::Digit0,
+        Self::Digit1,
+        Self::Digit2,
+        Self::Digit3,
+        Self::Digit4,
+        Self::Digit5,
+        Self::Digit6,
+        Self::Digit7,
+        Self::Digit8,
+        Self::Digit9,
+        Self::F1,
+        Self::F2,
+        Self::F3,
+        Self::F4,
+        Self::F5,
+        Self::F6,
+        Self::F7,
+        Self::F8,
+        Self::F9,
+        Self::F10,
+        Self::F11,
+        Self::F12,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::A => "A",
+            Self::B => "B",
+            Self::C => "C",
+            Self::D => "D",
+            Self::E => "E",
+            Self::F => "F",
+            Self::G => "G",
+            Self::H => "H",
+            Self::I => "I",
+            Self::J => "J",
+            Self::K => "K",
+            Self::L => "L",
+            Self::M => "M",
+            Self::N => "N",
+            Self::O => "O",
+            Self::P => "P",
+            Self::Q => "Q",
+            Self::R => "R",
+            Self::S => "S",
+            Self::T => "T",
+            Self::U => "U",
+            Self::V => "V",
+            Self::W => "W",
+            Self::X => "X",
+            Self::Y => "Y",
+            Self::Z => "Z",
+            Self::Digit0 => "0",
+            Self::Digit1 => "1",
+            Self::Digit2 => "2",
+            Self::Digit3 => "3",
+            Self::Digit4 => "4",
+            Self::Digit5 => "5",
+            Self::Digit6 => "6",
+            Self::Digit7 => "7",
+            Self::Digit8 => "8",
+            Self::Digit9 => "9",
+            Self::F1 => "F1",
+            Self::F2 => "F2",
+            Self::F3 => "F3",
+            Self::F4 => "F4",
+            Self::F5 => "F5",
+            Self::F6 => "F6",
+            Self::F7 => "F7",
+            Self::F8 => "F8",
+            Self::F9 => "F9",
+            Self::F10 => "F10",
+            Self::F11 => "F11",
+            Self::F12 => "F12",
+        }
+    }
+
+    pub fn vk_code(self) -> u16 {
+        match self {
+            Self::A => 0x41,
+            Self::B => 0x42,
+            Self::C => 0x43,
+            Self::D => 0x44,
+            Self::E => 0x45,
+            Self::F => 0x46,
+            Self::G => 0x47,
+            Self::H => 0x48,
+            Self::I => 0x49,
+            Self::J => 0x4A,
+            Self::K => 0x4B,
+            Self::L => 0x4C,
+            Self::M => 0x4D,
+            Self::N => 0x4E,
+            Self::O => 0x4F,
+            Self::P => 0x50,
+            Self::Q => 0x51,
+            Self::R => 0x52,
+            Self::S => 0x53,
+            Self::T => 0x54,
+            Self::U => 0x55,
+            Self::V => 0x56,
+            Self::W => 0x57,
+            Self::X => 0x58,
+            Self::Y => 0x59,
+            Self::Z => 0x5A,
+            Self::Digit0 => 0x30,
+            Self::Digit1 => 0x31,
+            Self::Digit2 => 0x32,
+            Self::Digit3 => 0x33,
+            Self::Digit4 => 0x34,
+            Self::Digit5 => 0x35,
+            Self::Digit6 => 0x36,
+            Self::Digit7 => 0x37,
+            Self::Digit8 => 0x38,
+            Self::Digit9 => 0x39,
+            Self::F1 => 0x70,
+            Self::F2 => 0x71,
+            Self::F3 => 0x72,
+            Self::F4 => 0x73,
+            Self::F5 => 0x74,
+            Self::F6 => 0x75,
+            Self::F7 => 0x76,
+            Self::F8 => 0x77,
+            Self::F9 => 0x78,
+            Self::F10 => 0x79,
+            Self::F11 => 0x7A,
+            Self::F12 => 0x7B,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct Shortcut {
+    #[serde(default)]
+    pub modifier: ModifierKey,
+    pub key: ShortcutKey,
+}
+
+impl fmt::Display for Shortcut {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.modifier {
+            ModifierKey::None => write!(f, "{}", self.key.label()),
+            other => write!(f, "{}+{}", other.label(), self.key.label()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum SwitchSoundSetting {
+    #[default]
+    Default,
+    Custom(PathBuf),
+    None,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolPreset {
+    pub name: String,
+    #[serde(default)]
+    pub custom_wav_path: Option<PathBuf>,
+    #[serde(default)]
+    pub shortcut: Option<Shortcut>,
+    #[serde(default)]
+    pub switch_sound: SwitchSoundSetting,
+}
+
+impl ToolPreset {
+    pub fn default_preset() -> Self {
+        Self {
+            name: DEFAULT_TOOL_NAME.to_string(),
+            custom_wav_path: None,
+            shortcut: None,
+            switch_sound: SwitchSoundSetting::Default,
+        }
+    }
+
+    pub fn new_named(name: String) -> Self {
+        Self {
+            name,
+            custom_wav_path: None,
+            shortcut: None,
+            switch_sound: SwitchSoundSetting::Default,
+        }
+    }
+}
+
+pub fn sanitize_tools(mut tools: Vec<ToolPreset>, legacy_wav: Option<PathBuf>) -> Vec<ToolPreset> {
+    if tools.is_empty() {
+        let mut preset = ToolPreset::default_preset();
+        preset.custom_wav_path = legacy_wav.filter(|p| !p.as_os_str().is_empty());
+        return vec![preset];
+    }
+
+    let mut used_shortcuts: HashSet<Shortcut> = HashSet::new();
+    for (idx, tool) in tools.iter_mut().enumerate() {
+        let trimmed = tool.name.trim();
+        if trimmed.is_empty() {
+            tool.name = if idx == 0 {
+                DEFAULT_TOOL_NAME.to_string()
+            } else {
+                format!("ツール {}", idx + 1)
+            };
+        } else {
+            tool.name = trimmed.to_string();
+        }
+        tool.custom_wav_path = tool
+            .custom_wav_path
+            .take()
+            .filter(|p| !p.as_os_str().is_empty());
+        if let SwitchSoundSetting::Custom(path) = &tool.switch_sound
+            && path.as_os_str().is_empty()
+        {
+            tool.switch_sound = SwitchSoundSetting::Default;
+        }
+        if let Some(sc) = tool.shortcut
+            && !used_shortcuts.insert(sc)
+        {
+            tool.shortcut = None;
+        }
+    }
+
+    tools
+}
+
+pub fn validate_shortcut_assignment(
+    tools: &[ToolPreset],
+    target_index: usize,
+    new_shortcut: Option<Shortcut>,
+) -> Result<(), String> {
+    let Some(candidate) = new_shortcut else {
+        return Ok(());
+    };
+    for (idx, tool) in tools.iter().enumerate() {
+        if idx != target_index && tool.shortcut == Some(candidate) {
+            return Err(format!(
+                "ショートカット「{candidate}」はツール「{}」で既に使用されているため設定できません。",
+                tool.name
+            ));
+        }
+    }
+    Ok(())
+}
+
+pub fn delete_tool(
+    tools: &mut Vec<ToolPreset>,
+    active_index: usize,
+    delete_index: usize,
+) -> Result<usize, String> {
+    if tools.len() <= 1 {
+        return Err("最後の 1 件のツールは削除できません。".to_string());
+    }
+    if delete_index >= tools.len() {
+        return Err("削除対象のツールが見つかりません。".to_string());
+    }
+    tools.remove(delete_index);
+    let next_active = if active_index == delete_index {
+        delete_index.min(tools.len() - 1)
+    } else if active_index > delete_index {
+        active_index - 1
+    } else {
+        active_index
+    };
+    Ok(next_active)
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct KeyPressSnapshot {
+    pub ctrl: bool,
+    pub alt: bool,
+    pub shift: bool,
+    pub pressed_keys: Vec<ShortcutKey>,
+}
+
+#[derive(Debug, Default)]
+pub struct ShortcutWatcher {
+    prev_pressed: HashSet<ShortcutKey>,
+}
+
+impl ShortcutWatcher {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn detect_triggered(
+        &mut self,
+        target_is_foreground: bool,
+        paused: bool,
+        tools: &[ToolPreset],
+        current_active: usize,
+        snapshot: &KeyPressSnapshot,
+    ) -> Option<usize> {
+        let current_pressed: HashSet<ShortcutKey> = snapshot.pressed_keys.iter().copied().collect();
+
+        let mut triggered = None;
+        if target_is_foreground && !paused {
+            for (idx, tool) in tools.iter().enumerate() {
+                let Some(shortcut) = tool.shortcut else {
+                    continue;
+                };
+                if current_pressed.contains(&shortcut.key)
+                    && !self.prev_pressed.contains(&shortcut.key)
+                    && shortcut
+                        .modifier
+                        .matches(snapshot.ctrl, snapshot.alt, snapshot.shift)
+                {
+                    if idx != current_active {
+                        triggered = Some(idx);
+                    }
+                    break;
+                }
+            }
+        }
+
+        self.prev_pressed = current_pressed;
+        triggered
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(name: &str, shortcut: Option<Shortcut>) -> ToolPreset {
+        ToolPreset {
+            name: name.to_string(),
+            custom_wav_path: None,
+            shortcut,
+            switch_sound: SwitchSoundSetting::Default,
+        }
+    }
+
+    #[test]
+    fn duplicate_shortcut_assignment_is_rejected() {
+        let sc = Shortcut {
+            modifier: ModifierKey::None,
+            key: ShortcutKey::P,
+        };
+        let tools = vec![tool("Gペン", Some(sc)), tool("水彩", None)];
+
+        let err = validate_shortcut_assignment(&tools, 1, Some(sc)).unwrap_err();
+        assert!(err.contains("Gペン"));
+        assert!(err.contains("P"));
+
+        // 自分自身への同じキー設定や解除は許可される
+        assert!(validate_shortcut_assignment(&tools, 0, Some(sc)).is_ok());
+        assert!(validate_shortcut_assignment(&tools, 0, None).is_ok());
+    }
+
+    #[test]
+    fn cannot_delete_last_remaining_tool_and_updates_active_index() {
+        let mut single = vec![tool("標準ツール", None)];
+        assert!(delete_tool(&mut single, 0, 0).is_err());
+        assert_eq!(single.len(), 1);
+
+        let mut three = vec![tool("A", None), tool("B", None), tool("C", None)];
+        let next = delete_tool(&mut three, 2, 1).expect("delete middle");
+        assert_eq!(next, 1);
+        assert_eq!(three[next].name, "C");
+
+        let next2 = delete_tool(&mut three, 1, 1).expect("delete active tail");
+        assert_eq!(next2, 0);
+        assert_eq!(three[next2].name, "A");
+    }
+
+    #[test]
+    fn sanitize_tools_deduplicates_shortcuts_and_migrates_legacy_wav() {
+        let migrated = sanitize_tools(Vec::new(), Some(PathBuf::from("C:/pencil.wav")));
+        assert_eq!(migrated.len(), 1);
+        assert_eq!(migrated[0].name, DEFAULT_TOOL_NAME);
+        assert_eq!(
+            migrated[0].custom_wav_path,
+            Some(PathBuf::from("C:/pencil.wav"))
+        );
+
+        let sc = Shortcut {
+            modifier: ModifierKey::Ctrl,
+            key: ShortcutKey::B,
+        };
+        let cleaned = sanitize_tools(vec![tool("A", Some(sc)), tool("  ", Some(sc))], None);
+        assert_eq!(cleaned[0].shortcut, Some(sc));
+        assert_eq!(cleaned[1].shortcut, None);
+        assert_eq!(cleaned[1].name, "ツール 2");
+    }
+
+    #[test]
+    fn shortcut_watcher_triggers_on_rising_edge_with_exact_modifier_match() {
+        let tools = vec![
+            tool(
+                "Gペン",
+                Some(Shortcut {
+                    modifier: ModifierKey::None,
+                    key: ShortcutKey::P,
+                }),
+            ),
+            tool(
+                "水彩",
+                Some(Shortcut {
+                    modifier: ModifierKey::Ctrl,
+                    key: ShortcutKey::P,
+                }),
+            ),
+        ];
+
+        let mut watcher = ShortcutWatcher::new();
+
+        // Ctrl+P を押すと水彩(1)へ切り替わる（単体 P の Gペンには誤爆しない）
+        let ctrl_p = KeyPressSnapshot {
+            ctrl: true,
+            alt: false,
+            shift: false,
+            pressed_keys: vec![ShortcutKey::P],
+        };
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 0, &ctrl_p),
+            Some(1)
+        );
+
+        // 押しっぱなしでは再発火しない
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 1, &ctrl_p),
+            None
+        );
+
+        // 離して再度 Ctrl+P を押しても、すでに選択中(1)なら None（効果音も鳴らさない）
+        let empty = KeyPressSnapshot::default();
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 1, &empty),
+            None
+        );
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 1, &ctrl_p),
+            None
+        );
+
+        // 離して単体 P を押すと Gペン(0)へ戻る
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 1, &empty),
+            None
+        );
+        let plain_p = KeyPressSnapshot {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            pressed_keys: vec![ShortcutKey::P],
+        };
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 1, &plain_p),
+            Some(0)
+        );
+
+        // 非最前面や一時停止中は発火せず、復帰時に押しっぱなしでも誤発火しない
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 0, &empty),
+            None
+        );
+        assert_eq!(
+            watcher.detect_triggered(false, false, &tools, 0, &ctrl_p),
+            None
+        );
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 0, &ctrl_p),
+            None
+        );
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 0, &empty),
+            None
+        );
+        assert_eq!(
+            watcher.detect_triggered(true, true, &tools, 0, &ctrl_p),
+            None
+        );
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 0, &ctrl_p),
+            None
+        );
+    }
+}
