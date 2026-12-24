@@ -28,8 +28,9 @@ Windows 専用の軽量デスクトップツールとして Rust (Edition 2024) 
 - **Windows 専用層（`#[cfg(windows)]`）**
   - `src/win_monitor.rs`: `windows` クレートで `EnumWindows`、`GetForegroundWindow`、`GetClientRect`、`ClientToScreen`、`GetGUIThreadInfo`、`GetCursorInfo`、`GetAsyncKeyState`、`GetCursorPos` を呼び出し、起動中アプリ一覧の取得、入力状態のポーリング、登録済みショートカットキーの押下状態取得を行う。
   - `src/audio_output.rs`: `cpal`（WASAPI）でデフォルト出力デバイスへ出力ストリームを開き、`LoopPlayer` を駆動する `AudioHandle`。
-  - `src/app.rs`: `eframe`（`egui`）の操作ウィンドウ（落ち着いたダークテーマおよび「メイン」「ツール設定」「詳細設定」の 3 タブ構成）、Windows 標準日本語フォントの読み込み、10ms 周期のバックグラウンド監視スレッドの管理。
+  - `src/app.rs`: `eframe`（`egui`）の操作ウィンドウ（明るいソーダミント基調のライトテーマ、ホバーアニメーションおよびタブ切替トランジションを備えた「メイン」「ツール設定」「詳細設定」の 3 タブ構成）、アプリアイコン（`assets/icon.png`）のウィンドウ・タスクバー設定、Windows 標準日本語フォントの読み込み、10ms 周期のバックグラウンド監視スレッドの管理。
   - `src/main.rs`: リリースビルド時のコンソール非表示（`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`）と起動エントリポイント。
+  - `build.rs`: Windows ビルド時にマルチサイズアイコン（`assets/icon.ico`）から Windows リソース（`.res`）を生成し、実行ファイル（`.exe`）にアイコンリソースを埋め込む。
 
 ### 技術スタックと理由
 

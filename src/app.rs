@@ -23,35 +23,52 @@ use std::time::{Duration, Instant};
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const UI_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
 const UI_CAPTURE_REPAINT_INTERVAL: Duration = Duration::from_millis(16);
+const TAB_TRANSITION_DURATION: Duration = Duration::from_millis(200);
+const SUB_FADE_DURATION: Duration = Duration::from_millis(160);
+const HOVER_ANIM_SECONDS: f32 = 0.14;
+const STATE_ANIM_SECONDS: f32 = 0.18;
+const APP_ICON_PNG: &[u8] = include_bytes!("../assets/icon.png");
 
-// 落ち着いたダーク基調のカラーパレット（OBS やペイントソフトに馴染む低彩度スレート系）
-const COLOR_BG: egui::Color32 = egui::Color32::from_rgb(20, 22, 28);
-const COLOR_HEADER_BG: egui::Color32 = egui::Color32::from_rgb(25, 28, 36);
-const COLOR_CARD_BG: egui::Color32 = egui::Color32::from_rgb(31, 35, 44);
-const COLOR_INSET_BG: egui::Color32 = egui::Color32::from_rgb(22, 25, 32);
-const COLOR_CONTROL_BG: egui::Color32 = egui::Color32::from_rgb(41, 46, 58);
-const COLOR_CONTROL_HOVER: egui::Color32 = egui::Color32::from_rgb(53, 60, 76);
-const COLOR_CONTROL_ACTIVE: egui::Color32 = egui::Color32::from_rgb(63, 71, 90);
-const COLOR_BORDER: egui::Color32 = egui::Color32::from_rgb(49, 55, 69);
-const COLOR_BORDER_STRONG: egui::Color32 = egui::Color32::from_rgb(76, 86, 108);
-const COLOR_DIVIDER: egui::Color32 = egui::Color32::from_rgb(42, 47, 59);
+// 明るく爽やかな「ソーダミント」基調のカラーパレット
+const COLOR_BG: egui::Color32 = egui::Color32::from_rgb(240, 250, 248);
+const COLOR_HEADER_BG: egui::Color32 = egui::Color32::from_rgb(255, 255, 255);
+const COLOR_CARD_BG: egui::Color32 = egui::Color32::from_rgb(255, 255, 255);
+const COLOR_INSET_BG: egui::Color32 = egui::Color32::from_rgb(236, 247, 245);
+const COLOR_CONTROL_BG: egui::Color32 = egui::Color32::from_rgb(239, 249, 247);
+const COLOR_CONTROL_HOVER: egui::Color32 = egui::Color32::from_rgb(222, 245, 240);
+const COLOR_CONTROL_ACTIVE: egui::Color32 = egui::Color32::from_rgb(204, 239, 232);
+const COLOR_BORDER: egui::Color32 = egui::Color32::from_rgb(211, 237, 231);
+const COLOR_BORDER_STRONG: egui::Color32 = egui::Color32::from_rgb(180, 223, 214);
+const COLOR_DIVIDER: egui::Color32 = egui::Color32::from_rgb(228, 244, 240);
 
-const COLOR_TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(233, 236, 242);
-const COLOR_TEXT_SECONDARY: egui::Color32 = egui::Color32::from_rgb(156, 164, 180);
-const COLOR_TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(116, 124, 142);
+const COLOR_TEXT_PRIMARY: egui::Color32 = egui::Color32::from_rgb(41, 66, 68);
+const COLOR_TEXT_SECONDARY: egui::Color32 = egui::Color32::from_rgb(84, 115, 117);
+const COLOR_TEXT_MUTED: egui::Color32 = egui::Color32::from_rgb(126, 157, 159);
 
-const COLOR_ACCENT: egui::Color32 = egui::Color32::from_rgb(79, 125, 243);
-const COLOR_ACCENT_SOFT: egui::Color32 = egui::Color32::from_rgb(36, 51, 84);
-const COLOR_ACCENT_TEXT: egui::Color32 = egui::Color32::from_rgb(245, 248, 255);
+const COLOR_ACCENT: egui::Color32 = egui::Color32::from_rgb(47, 184, 162);
+const COLOR_ACCENT_HOVER: egui::Color32 = egui::Color32::from_rgb(38, 166, 146);
+const COLOR_ACCENT_SOFT: egui::Color32 = egui::Color32::from_rgb(224, 247, 243);
+const COLOR_ACCENT_SOFT_HOVER: egui::Color32 = egui::Color32::from_rgb(206, 241, 235);
+const COLOR_ACCENT_BORDER: egui::Color32 = egui::Color32::from_rgb(122, 214, 198);
+const COLOR_ACCENT_TEXT: egui::Color32 = egui::Color32::from_rgb(23, 122, 106);
+const COLOR_ON_ACCENT: egui::Color32 = egui::Color32::from_rgb(255, 255, 255);
 
-const COLOR_TEST_ACTIVE: egui::Color32 = egui::Color32::from_rgb(128, 79, 206);
-const COLOR_TEST_BORDER: egui::Color32 = egui::Color32::from_rgb(165, 118, 240);
-const COLOR_PAUSED_ACTIVE: egui::Color32 = egui::Color32::from_rgb(168, 118, 30);
-const COLOR_PAUSED_BORDER: egui::Color32 = egui::Color32::from_rgb(214, 158, 52);
+const COLOR_TEST_ACTIVE: egui::Color32 = egui::Color32::from_rgb(91, 154, 245);
+const COLOR_TEST_HOVER: egui::Color32 = egui::Color32::from_rgb(72, 138, 236);
+const COLOR_TEST_BORDER: egui::Color32 = egui::Color32::from_rgb(64, 130, 224);
+const COLOR_PAUSED_ACTIVE: egui::Color32 = egui::Color32::from_rgb(239, 169, 67);
+const COLOR_PAUSED_HOVER: egui::Color32 = egui::Color32::from_rgb(228, 154, 48);
+const COLOR_PAUSED_BORDER: egui::Color32 = egui::Color32::from_rgb(217, 144, 41);
 
-const COLOR_DANGER_BG: egui::Color32 = egui::Color32::from_rgb(56, 28, 33);
-const COLOR_DANGER_BORDER: egui::Color32 = egui::Color32::from_rgb(166, 66, 78);
-const COLOR_DANGER_TEXT: egui::Color32 = egui::Color32::from_rgb(249, 198, 204);
+const COLOR_DANGER_BG: egui::Color32 = egui::Color32::from_rgb(255, 241, 242);
+const COLOR_DANGER_HOVER: egui::Color32 = egui::Color32::from_rgb(255, 226, 230);
+const COLOR_DANGER_BORDER: egui::Color32 = egui::Color32::from_rgb(245, 188, 194);
+const COLOR_DANGER_TEXT: egui::Color32 = egui::Color32::from_rgb(196, 61, 75);
+
+const COLOR_TOGGLE_OFF: egui::Color32 = egui::Color32::from_rgb(207, 229, 225);
+const COLOR_TOGGLE_OFF_HOVER: egui::Color32 = egui::Color32::from_rgb(190, 219, 214);
+const COLOR_SOFT_SHADOW: egui::Color32 = egui::Color32::from_rgba_premultiplied(41, 120, 110, 18);
+const COLOR_CARD_SHADOW: egui::Color32 = egui::Color32::from_rgba_premultiplied(38, 108, 100, 14);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ActiveTab {
@@ -63,6 +80,14 @@ enum ActiveTab {
 
 impl ActiveTab {
     const ALL: [Self; 3] = [Self::Main, Self::Tools, Self::Advanced];
+
+    fn index(self) -> usize {
+        match self {
+            Self::Main => 0,
+            Self::Tools => 1,
+            Self::Advanced => 2,
+        }
+    }
 
     fn label(self) -> &'static str {
         match self {
@@ -93,11 +118,20 @@ struct SharedMonitorState {
     status: AppStatus,
 }
 
+fn load_app_icon() -> Option<egui::IconData> {
+    eframe::icon_data::from_png_bytes(APP_ICON_PNG).ok()
+}
+
 pub fn run_gui() -> Result<(), eframe::Error> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_inner_size([450.0, 520.0])
+        .with_min_inner_size([390.0, 380.0]);
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(Arc::new(icon));
+    }
+
     let native_options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([450.0, 520.0])
-            .with_min_inner_size([390.0, 380.0]),
+        viewport,
         ..Default::default()
     };
 
@@ -106,7 +140,7 @@ pub fn run_gui() -> Result<(), eframe::Error> {
         native_options,
         Box::new(|cc| {
             install_japanese_font(&cc.egui_ctx);
-            apply_dark_theme(&cc.egui_ctx);
+            apply_soda_mint_theme(&cc.egui_ctx);
             cc.egui_ctx.options_mut(|opts| {
                 // キー入力設定時に Ctrl+Q で終了したり Ctrl+Num+ 等で UI 拡大率が変わるのを防ぐ
                 opts.zoom_with_keyboard = false;
@@ -119,6 +153,11 @@ pub fn run_gui() -> Result<(), eframe::Error> {
 
 struct DrawSoundApp {
     active_tab: ActiveTab,
+    tab_transition_start: Option<Instant>,
+    tab_transition_dir: f32,
+    tool_edit_fade_start: Option<Instant>,
+    error_fade_start: Option<Instant>,
+    had_error: bool,
     config_path: Option<PathBuf>,
     config: AppConfig,
     loaded_tools: Vec<LoadedTool>,
@@ -224,6 +263,11 @@ impl DrawSoundApp {
 
         Self {
             active_tab: ActiveTab::Main,
+            tab_transition_start: None,
+            tab_transition_dir: 1.0,
+            tool_edit_fade_start: None,
+            error_fade_start: None,
+            had_error: false,
             config_path,
             config,
             loaded_tools,
@@ -300,6 +344,12 @@ impl DrawSoundApp {
         let idx = self.config.active_tool_index;
         self.normalize_tool_name(idx);
         self.sync_tools_to_shared();
+        self.tab_transition_dir = if tab.index() > self.active_tab.index() {
+            1.0
+        } else {
+            -1.0
+        };
+        self.tab_transition_start = Some(Instant::now());
         self.active_tab = tab;
     }
 
@@ -364,6 +414,9 @@ impl DrawSoundApp {
         let prev_idx = self.config.active_tool_index;
         self.normalize_tool_name(prev_idx);
         self.config.active_tool_index = new_idx;
+        if self.active_tab == ActiveTab::Tools {
+            self.tool_edit_fade_start = Some(Instant::now());
+        }
         self.sync_tools_to_shared();
 
         if let Some(audio) = &self.audio {
@@ -566,89 +619,96 @@ impl DrawSoundApp {
         }
     }
 
-    fn active_tool_summary(&self) -> String {
-        let tool = self.config.active_tool();
-        match tool.shortcut {
-            Some(sc) => format!("{}  [{sc}]", tool.name),
-            None => tool.name.clone(),
-        }
-    }
-
     fn ui_header(&mut self, ui: &mut egui::Ui, status: AppStatus) {
-        let active_summary = self.active_tool_summary();
-
-        // 1段目：ステータスバッジ + 現在のツール表示
+        // 1段目：ステータスバッジ
         ui.horizontal(|ui| {
             show_status_pill(ui, status);
-
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                egui::Frame::new()
-                    .fill(COLOR_INSET_BG)
-                    .stroke(egui::Stroke::new(1.0, COLOR_BORDER))
-                    .corner_radius(egui::CornerRadius::same(12))
-                    .inner_margin(egui::Margin::symmetric(10, 4))
-                    .show(ui, |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(active_summary)
-                                    .size(12.0)
-                                    .color(COLOR_TEXT_SECONDARY),
-                            )
-                            .truncate(),
-                        );
-                    });
-            });
         });
 
         ui.add_space(10.0);
 
-        // 2段目：セグメントタブバー
+        // 2段目：スライドインジケーター付きセグメントタブバー
         let mut next_tab = None;
         egui::Frame::new()
             .fill(COLOR_INSET_BG)
             .stroke(egui::Stroke::new(1.0, COLOR_BORDER))
-            .corner_radius(egui::CornerRadius::same(8))
+            .corner_radius(egui::CornerRadius::same(10))
             .inner_margin(egui::Margin::same(3))
             .show(ui, |ui| {
                 let total_w = ui.available_width();
                 let spacing = 4.0;
-                let tab_w = ((total_w - spacing * 2.0) / ActiveTab::ALL.len() as f32).max(60.0);
+                let tab_count = ActiveTab::ALL.len() as f32;
+                let tab_w = ((total_w - spacing * (tab_count - 1.0)) / tab_count).max(60.0);
+                let tab_h = 30.0;
 
-                ui.horizontal(|ui| {
-                    ui.spacing_mut().item_spacing.x = spacing;
-                    for tab in ActiveTab::ALL {
-                        let is_selected = self.active_tab == tab;
-                        let (fill, stroke, text_color) = if is_selected {
-                            (
-                                COLOR_ACCENT_SOFT,
-                                egui::Stroke::new(1.0, COLOR_ACCENT),
-                                COLOR_ACCENT_TEXT,
-                            )
-                        } else {
-                            (
-                                egui::Color32::TRANSPARENT,
-                                egui::Stroke::NONE,
-                                COLOR_TEXT_SECONDARY,
-                            )
-                        };
+                let (bar_rect, _) =
+                    ui.allocate_exact_size(egui::vec2(total_w, tab_h), egui::Sense::hover());
 
-                        let mut text = egui::RichText::new(tab.label())
-                            .size(13.0)
-                            .color(text_color);
-                        if is_selected {
-                            text = text.strong();
-                        }
+                // 選択インジケーターの滑らかなスライド位置
+                let anim_pos = ui.ctx().animate_value_with_time(
+                    ui.make_persistent_id("active_tab_indicator"),
+                    self.active_tab.index() as f32,
+                    0.22,
+                );
+                let indicator_x = bar_rect.left() + anim_pos * (tab_w + spacing);
+                let indicator_rect = egui::Rect::from_min_size(
+                    egui::pos2(indicator_x, bar_rect.top()),
+                    egui::vec2(tab_w, tab_h),
+                );
+                ui.painter().rect_filled(
+                    indicator_rect.translate(egui::vec2(0.0, 1.5)),
+                    8.0,
+                    COLOR_SOFT_SHADOW,
+                );
+                ui.painter().rect(
+                    indicator_rect,
+                    8.0,
+                    COLOR_CARD_BG,
+                    egui::Stroke::new(1.0, COLOR_ACCENT_BORDER),
+                    egui::StrokeKind::Inside,
+                );
 
-                        let btn = egui::Button::new(text)
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(egui::CornerRadius::same(6))
-                            .min_size(egui::vec2(tab_w, 28.0));
-                        if ui.add(btn).clicked() {
-                            next_tab = Some(tab);
-                        }
+                for tab in ActiveTab::ALL {
+                    let idx = tab.index();
+                    let tab_rect = egui::Rect::from_min_size(
+                        egui::pos2(
+                            bar_rect.left() + idx as f32 * (tab_w + spacing),
+                            bar_rect.top(),
+                        ),
+                        egui::vec2(tab_w, tab_h),
+                    );
+                    let id = ui.make_persistent_id(("nav_tab", idx));
+                    let resp = ui.interact(tab_rect, id, egui::Sense::click());
+                    if resp.hovered() {
+                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
                     }
-                });
+                    if resp.clicked() {
+                        next_tab = Some(tab);
+                    }
+
+                    let is_selected = self.active_tab == tab;
+                    let hover_t = ui.ctx().animate_bool_with_time(
+                        id.with("hover"),
+                        resp.hovered() && !is_selected,
+                        HOVER_ANIM_SECONDS,
+                    );
+                    if hover_t > 0.01 {
+                        let hover_bg = scale_alpha(COLOR_CONTROL_HOVER, hover_t * 0.75);
+                        ui.painter().rect_filled(tab_rect, 8.0, hover_bg);
+                    }
+
+                    let text_color = if is_selected {
+                        COLOR_ACCENT_TEXT
+                    } else {
+                        lerp_color(COLOR_TEXT_SECONDARY, COLOR_ACCENT_TEXT, hover_t)
+                    };
+                    let font_id = egui::FontId::proportional(13.0);
+                    let galley =
+                        ui.painter()
+                            .layout_no_wrap(tab.label().to_string(), font_id, text_color);
+                    let text_pos = tab_rect.center() - galley.size() * 0.5;
+                    ui.painter().galley(text_pos, galley, text_color);
+                }
             });
 
         if let Some(tab) = next_tab {
@@ -657,27 +717,81 @@ impl DrawSoundApp {
     }
 
     fn ui_errors(&mut self, ui: &mut egui::Ui) -> bool {
-        let mut shown = false;
-        if let Some(err) = self.audio_error_message.clone() {
-            show_error_box(ui, &err, None);
-            shown = true;
+        let has_error = self.audio_error_message.is_some() || self.error_message.is_some();
+        if has_error && !self.had_error {
+            self.error_fade_start = Some(Instant::now());
+        } else if !has_error {
+            self.error_fade_start = None;
         }
-        if let Some(err) = self.error_message.clone() {
-            if shown {
-                ui.add_space(6.0);
-            }
-            let mut dismiss = false;
-            show_error_box(ui, &err, Some(&mut dismiss));
-            if dismiss {
-                self.error_message = None;
-            }
-            shown = true;
+        self.had_error = has_error;
+
+        if !has_error {
+            return false;
         }
-        shown
+
+        let opacity = self.error_fade_start.map_or(1.0, |start| {
+            let t =
+                (start.elapsed().as_secs_f32() / SUB_FADE_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.error_fade_start = None;
+                1.0
+            } else {
+                ui.ctx().request_repaint();
+                let eased = 1.0 - (1.0 - t).powi(3);
+                0.2 + 0.8 * eased
+            }
+        });
+
+        let mut dismiss = false;
+        ui.scope(|ui| {
+            ui.multiply_opacity(opacity);
+            let mut shown = false;
+            if let Some(err) = self.audio_error_message.clone() {
+                show_error_box(ui, &err, None);
+                shown = true;
+            }
+            if let Some(err) = self.error_message.clone() {
+                if shown {
+                    ui.add_space(6.0);
+                }
+                show_error_box(ui, &err, Some(&mut dismiss));
+            }
+        });
+        if dismiss {
+            self.error_message = None;
+        }
+        true
     }
 
     fn ui_tool_chips(&mut self, ui: &mut egui::Ui, paused: bool) {
         let mut clicked_tool: Option<usize> = None;
+        let unselected_style = AnimatedButtonStyle {
+            fill: COLOR_INSET_BG,
+            hover_fill: COLOR_CONTROL_HOVER,
+            border: COLOR_BORDER,
+            hover_border: COLOR_ACCENT_BORDER,
+            text: COLOR_TEXT_SECONDARY,
+            hover_text: COLOR_TEXT_PRIMARY,
+            corner_radius: 14.0,
+            font_size: 12.5,
+            min_size: egui::vec2(0.0, 28.0),
+            padding: egui::vec2(12.0, 5.0),
+            border_width: 1.0,
+        };
+        let selected_style = AnimatedButtonStyle {
+            fill: COLOR_ACCENT_SOFT,
+            hover_fill: COLOR_ACCENT_SOFT_HOVER,
+            border: COLOR_ACCENT,
+            hover_border: COLOR_ACCENT_HOVER,
+            text: COLOR_ACCENT_TEXT,
+            hover_text: COLOR_ACCENT_TEXT,
+            corner_radius: 14.0,
+            font_size: 12.5,
+            min_size: egui::vec2(0.0, 28.0),
+            padding: egui::vec2(12.0, 5.0),
+            border_width: 1.5,
+        };
+
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing = egui::vec2(6.0, 6.0);
             for (idx, tool) in self.config.tools.iter().enumerate() {
@@ -686,31 +800,14 @@ impl DrawSoundApp {
                     Some(sc) => format!("{}  [{sc}]", tool.name),
                     None => tool.name.clone(),
                 };
-                let (fill, stroke, text_color) = if selected {
-                    (
-                        COLOR_ACCENT_SOFT,
-                        egui::Stroke::new(1.2, COLOR_ACCENT),
-                        COLOR_ACCENT_TEXT,
-                    )
-                } else {
-                    (
-                        COLOR_INSET_BG,
-                        egui::Stroke::new(1.0, COLOR_BORDER),
-                        COLOR_TEXT_SECONDARY,
-                    )
-                };
+                let state_t = ui.ctx().animate_bool_with_time(
+                    ui.make_persistent_id(("tool_chip_state", idx)),
+                    selected,
+                    STATE_ANIM_SECONDS,
+                );
+                let style = lerp_button_style(unselected_style, selected_style, state_t);
 
-                let mut text = egui::RichText::new(label).size(12.5).color(text_color);
-                if selected {
-                    text = text.strong();
-                }
-
-                let btn = egui::Button::new(text)
-                    .fill(fill)
-                    .stroke(stroke)
-                    .corner_radius(egui::CornerRadius::same(7))
-                    .min_size(egui::vec2(0.0, 28.0));
-                if ui.add(btn).clicked() {
+                if animated_button(ui, ("tool_chip", idx), &label, style).clicked() {
                     clicked_tool = Some(idx);
                 }
             }
@@ -739,19 +836,11 @@ impl DrawSoundApp {
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.config.target_exe.is_some()
-                        && ui
-                            .add(secondary_compact_button("解除"))
+                        && secondary_compact_button(ui, "clear_target_btn", "解除")
                             .on_hover_text("対象の選択を解除します")
                             .clicked()
                     {
                         self.select_target(None, None);
-                    }
-                    if ui
-                        .add(secondary_compact_button("一覧を更新"))
-                        .on_hover_text("起動中のアプリ一覧を再読み込みします")
-                        .clicked()
-                    {
-                        self.running_apps = list_running_apps();
                     }
                 });
             });
@@ -759,27 +848,42 @@ impl DrawSoundApp {
             let selected_label = self.current_target_label(status);
             let mut newly_selected: Option<(Option<String>, Option<String>)> = None;
 
-            egui::ComboBox::from_id_salt("target_app_combo")
-                .width(ui.available_width())
-                .selected_text(selected_label)
-                .show_ui(ui, |ui| {
-                    let is_none = self.config.target_exe.is_none();
-                    if ui.selectable_label(is_none, "（未選択）").clicked() {
-                        newly_selected = Some((None, None));
-                    }
-                    for app in &self.running_apps {
-                        let is_selected = self
-                            .config
-                            .target_exe
-                            .as_deref()
-                            .is_some_and(|exe| exe_names_equal(exe, &app.exe_name));
-                        let label = format!("{} ({})", app.display_name, app.exe_name);
-                        if ui.selectable_label(is_selected, label).clicked() {
-                            newly_selected =
-                                Some((Some(app.exe_name.clone()), Some(app.display_name.clone())));
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 8.0;
+                // ドロップダウンがウィンドウいっぱいに間延びしないよう、更新ボタンを隣に添えて自然な幅に収める
+                let combo_w = (ui.available_width() - 88.0).clamp(160.0, 280.0);
+                egui::ComboBox::from_id_salt("target_app_combo")
+                    .width(combo_w)
+                    .truncate()
+                    .selected_text(selected_label)
+                    .show_ui(ui, |ui| {
+                        let is_none = self.config.target_exe.is_none();
+                        if ui.selectable_label(is_none, "（未選択）").clicked() {
+                            newly_selected = Some((None, None));
                         }
-                    }
-                });
+                        for app in &self.running_apps {
+                            let is_selected = self
+                                .config
+                                .target_exe
+                                .as_deref()
+                                .is_some_and(|exe| exe_names_equal(exe, &app.exe_name));
+                            let label = format!("{} ({})", app.display_name, app.exe_name);
+                            if ui.selectable_label(is_selected, label).clicked() {
+                                newly_selected = Some((
+                                    Some(app.exe_name.clone()),
+                                    Some(app.display_name.clone()),
+                                ));
+                            }
+                        }
+                    });
+
+                if standard_action_button(ui, "refresh_apps_btn", "一覧を更新")
+                    .on_hover_text("起動中のアプリ一覧を再読み込みします")
+                    .clicked()
+                {
+                    self.running_apps = list_running_apps();
+                }
+            });
 
             if let Some((exe, name)) = newly_selected {
                 self.select_target(exe, name);
@@ -815,7 +919,8 @@ impl DrawSoundApp {
                         .color(COLOR_TEXT_PRIMARY),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(secondary_compact_button("編集・追加 →")).clicked() {
+                    if secondary_compact_button(ui, "goto_tools_btn", "編集・追加 →").clicked()
+                    {
                         go_to_tools = true;
                     }
                 });
@@ -891,29 +996,67 @@ impl DrawSoundApp {
 
             let spacing = 8.0;
             let btn_w = ((ui.available_width() - spacing) / 2.0).max(110.0);
+            let idle_action_style = AnimatedButtonStyle {
+                fill: COLOR_CONTROL_BG,
+                hover_fill: COLOR_CONTROL_HOVER,
+                border: COLOR_BORDER_STRONG,
+                hover_border: COLOR_ACCENT,
+                text: COLOR_TEXT_PRIMARY,
+                hover_text: COLOR_ACCENT_TEXT,
+                corner_radius: 10.0,
+                font_size: 12.5,
+                min_size: egui::vec2(btn_w, 36.0),
+                padding: egui::vec2(10.0, 6.0),
+                border_width: 1.2,
+            };
+            let test_active_style = AnimatedButtonStyle {
+                fill: COLOR_TEST_ACTIVE,
+                hover_fill: COLOR_TEST_HOVER,
+                border: COLOR_TEST_BORDER,
+                hover_border: COLOR_TEST_BORDER,
+                text: COLOR_ON_ACCENT,
+                hover_text: COLOR_ON_ACCENT,
+                corner_radius: 10.0,
+                font_size: 12.5,
+                min_size: egui::vec2(btn_w, 36.0),
+                padding: egui::vec2(10.0, 6.0),
+                border_width: 1.5,
+            };
+            let pause_active_style = AnimatedButtonStyle {
+                fill: COLOR_PAUSED_ACTIVE,
+                hover_fill: COLOR_PAUSED_HOVER,
+                border: COLOR_PAUSED_BORDER,
+                hover_border: COLOR_PAUSED_BORDER,
+                text: COLOR_ON_ACCENT,
+                hover_text: COLOR_ON_ACCENT,
+                corner_radius: 10.0,
+                font_size: 12.5,
+                min_size: egui::vec2(btn_w, 36.0),
+                padding: egui::vec2(10.0, 6.0),
+                border_width: 1.5,
+            };
+
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = spacing;
 
-                let test_btn = if test_playing {
-                    egui::Button::new(
-                        egui::RichText::new("テスト再生を停止")
-                            .strong()
-                            .color(COLOR_ACCENT_TEXT),
-                    )
-                    .fill(COLOR_TEST_ACTIVE)
-                    .stroke(egui::Stroke::new(1.0, COLOR_TEST_BORDER))
-                    .corner_radius(egui::CornerRadius::same(7))
-                    .min_size(egui::vec2(btn_w, 34.0))
+                let test_state_t = ui.ctx().animate_bool_with_time(
+                    ui.make_persistent_id("test_play_state"),
+                    test_playing,
+                    STATE_ANIM_SECONDS,
+                );
+                let test_label = if test_playing {
+                    "テスト再生を停止"
                 } else {
-                    egui::Button::new(egui::RichText::new("テスト再生").color(COLOR_TEXT_PRIMARY))
-                        .fill(COLOR_CONTROL_BG)
-                        .stroke(egui::Stroke::new(1.0, COLOR_BORDER_STRONG))
-                        .corner_radius(egui::CornerRadius::same(7))
-                        .min_size(egui::vec2(btn_w, 34.0))
+                    "テスト再生"
                 };
+                let test_style =
+                    lerp_button_style(idle_action_style, test_active_style, test_state_t);
 
-                if ui
-                    .add_enabled(audio_healthy, test_btn)
+                let test_resp = ui.add_enabled_ui(audio_healthy, |ui| {
+                    animated_button(ui, "test_play_btn", test_label, test_style)
+                });
+                if test_resp
+                    .inner
                     .on_disabled_hover_text(
                         "音声出力デバイスが利用できないためテスト再生できません",
                     )
@@ -922,27 +1065,20 @@ impl DrawSoundApp {
                     self.set_test_playing(!test_playing);
                 }
 
-                let pause_btn = if paused {
-                    egui::Button::new(
-                        egui::RichText::new("再開する（ミュート解除）")
-                            .strong()
-                            .color(COLOR_ACCENT_TEXT),
-                    )
-                    .fill(COLOR_PAUSED_ACTIVE)
-                    .stroke(egui::Stroke::new(1.0, COLOR_PAUSED_BORDER))
-                    .corner_radius(egui::CornerRadius::same(7))
-                    .min_size(egui::vec2(btn_w, 34.0))
+                let pause_state_t = ui.ctx().animate_bool_with_time(
+                    ui.make_persistent_id("pause_btn_state"),
+                    paused,
+                    STATE_ANIM_SECONDS,
+                );
+                let pause_label = if paused {
+                    "再開する（ミュート解除）"
                 } else {
-                    egui::Button::new(
-                        egui::RichText::new("一時停止（ミュート）").color(COLOR_TEXT_PRIMARY),
-                    )
-                    .fill(COLOR_CONTROL_BG)
-                    .stroke(egui::Stroke::new(1.0, COLOR_BORDER_STRONG))
-                    .corner_radius(egui::CornerRadius::same(7))
-                    .min_size(egui::vec2(btn_w, 34.0))
+                    "一時停止（ミュート）"
                 };
+                let pause_style =
+                    lerp_button_style(idle_action_style, pause_active_style, pause_state_t);
 
-                if ui.add(pause_btn).clicked() {
+                if animated_button(ui, "pause_btn", pause_label, pause_style).clicked() {
                     self.set_paused(!paused);
                 }
             });
@@ -960,17 +1096,21 @@ impl DrawSoundApp {
                         .color(COLOR_TEXT_PRIMARY),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let add_btn = egui::Button::new(
-                        egui::RichText::new("+ ツールを追加")
-                            .size(12.0)
-                            .strong()
-                            .color(COLOR_ACCENT_TEXT),
-                    )
-                    .fill(COLOR_ACCENT)
-                    .stroke(egui::Stroke::NONE)
-                    .corner_radius(egui::CornerRadius::same(6))
-                    .min_size(egui::vec2(0.0, 24.0));
-                    if ui.add(add_btn).clicked() {
+                    let add_style = AnimatedButtonStyle {
+                        fill: COLOR_ACCENT,
+                        hover_fill: COLOR_ACCENT_HOVER,
+                        border: COLOR_ACCENT,
+                        hover_border: COLOR_ACCENT_HOVER,
+                        text: COLOR_ON_ACCENT,
+                        hover_text: COLOR_ON_ACCENT,
+                        corner_radius: 13.0,
+                        font_size: 12.0,
+                        min_size: egui::vec2(0.0, 26.0),
+                        padding: egui::vec2(12.0, 4.0),
+                        border_width: 0.0,
+                    };
+                    if animated_button(ui, "add_tool_btn", "+ ツールを追加", add_style).clicked()
+                    {
                         self.add_tool(paused);
                     }
                 });
@@ -980,7 +1120,21 @@ impl DrawSoundApp {
         });
 
         // カード2: 選択中ツールの編集（R4, R10, R11）
+        let edit_opacity = self.tool_edit_fade_start.map_or(1.0, |start| {
+            let t =
+                (start.elapsed().as_secs_f32() / SUB_FADE_DURATION.as_secs_f32()).clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.tool_edit_fade_start = None;
+                1.0
+            } else {
+                ui.ctx().request_repaint();
+                let eased = 1.0 - (1.0 - t).powi(3);
+                0.6 + 0.4 * eased
+            }
+        });
+
         section_card(ui, |ui| {
+            ui.multiply_opacity(edit_opacity);
             let idx = self.config.active_tool_index;
             let can_delete = self.config.tools.len() > 1;
             let mut want_delete = false;
@@ -993,34 +1147,27 @@ impl DrawSoundApp {
                         .color(COLOR_TEXT_PRIMARY),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let del_btn = egui::Button::new(
-                        egui::RichText::new("このツールを削除")
-                            .size(12.0)
-                            .color(if can_delete {
-                                COLOR_DANGER_TEXT
-                            } else {
-                                COLOR_TEXT_MUTED
-                            }),
-                    )
-                    .fill(if can_delete {
-                        COLOR_DANGER_BG
-                    } else {
-                        COLOR_INSET_BG
-                    })
-                    .stroke(egui::Stroke::new(
-                        1.0,
-                        if can_delete {
-                            COLOR_DANGER_BORDER
-                        } else {
-                            COLOR_BORDER
-                        },
-                    ))
-                    .corner_radius(egui::CornerRadius::same(6))
-                    .min_size(egui::vec2(0.0, 24.0));
-                    let resp = ui
-                        .add_enabled(can_delete, del_btn)
-                        .on_disabled_hover_text("最後の 1 件のツールは削除できません");
-                    if resp.clicked() {
+                    let del_style = AnimatedButtonStyle {
+                        fill: COLOR_DANGER_BG,
+                        hover_fill: COLOR_DANGER_HOVER,
+                        border: COLOR_DANGER_BORDER,
+                        hover_border: COLOR_DANGER_TEXT,
+                        text: COLOR_DANGER_TEXT,
+                        hover_text: COLOR_DANGER_TEXT,
+                        corner_radius: 8.0,
+                        font_size: 12.0,
+                        min_size: egui::vec2(0.0, 24.0),
+                        padding: egui::vec2(10.0, 4.0),
+                        border_width: 1.0,
+                    };
+                    let resp = ui.add_enabled_ui(can_delete, |ui| {
+                        animated_button(ui, "delete_tool_btn", "このツールを削除", del_style)
+                    });
+                    if resp
+                        .inner
+                        .on_disabled_hover_text("最後の 1 件のツールは削除できません")
+                        .clicked()
+                    {
                         want_delete = true;
                     }
                 });
@@ -1035,143 +1182,177 @@ impl DrawSoundApp {
 
             // 1. ツール名
             let is_capturing = self.shortcut_capture.is_some();
-            form_field_label(ui, "ツール名");
-            let name_resp = ui.add_enabled(
-                !is_capturing,
-                egui::TextEdit::singleline(&mut self.config.tools[idx].name)
-                    .id_salt(("tool_name_edit", idx))
-                    .desired_width(f32::INFINITY),
-            );
-            if name_resp.changed() && !self.config.tools[idx].name.trim().is_empty() {
-                self.loaded_tools[idx].preset.name = self.config.tools[idx].name.clone();
-                self.sync_tools_to_shared();
-                self.persist_config();
-            }
-            if name_resp.lost_focus() {
-                self.normalize_tool_name(idx);
-                self.sync_tools_to_shared();
-                self.persist_config();
-            }
-
-            ui.add_space(4.0);
-
-            // 2. ショートカットキー（キー入力設定・R10）
-            form_field_label(ui, "ショートカットキー");
-            let current_shortcut = self.config.active_tool().shortcut;
-            let (pill_text, pill_fill, pill_border, pill_text_color) = if is_capturing {
-                let text = match self.capture_preview_modifier.as_deref() {
-                    Some(prefix) => format!("{prefix}  （主キーを押してください / Escで中止）"),
-                    None => "設定したいキーを押してください…  （Escでキャンセル）".to_string(),
-                };
-                (text, COLOR_ACCENT_SOFT, COLOR_ACCENT, COLOR_ACCENT_TEXT)
-            } else if let Some(sc) = current_shortcut {
-                (
-                    sc.to_string(),
-                    COLOR_INSET_BG,
-                    COLOR_BORDER_STRONG,
-                    COLOR_TEXT_PRIMARY,
-                )
-            } else {
-                (
-                    "未設定".to_string(),
-                    COLOR_INSET_BG,
-                    COLOR_BORDER,
-                    COLOR_TEXT_MUTED,
-                )
-            };
-
-            egui::Frame::new()
-                .fill(pill_fill)
-                .stroke(egui::Stroke::new(1.0, pill_border))
-                .corner_radius(egui::CornerRadius::same(6))
-                .inner_margin(egui::Margin::symmetric(10, 6))
-                .show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let mut rich = egui::RichText::new(pill_text)
-                        .size(12.5)
-                        .color(pill_text_color);
-                    if is_capturing || current_shortcut.is_some() {
-                        rich = rich.strong();
-                    }
-                    ui.add(egui::Label::new(rich).truncate());
-                });
-
-            ui.horizontal(|ui| {
-                if is_capturing {
-                    if ui.add(secondary_compact_button("キャンセル")).clicked() {
-                        self.stop_shortcut_capture();
-                    }
-                } else {
-                    if ui.button("キーを入力して設定").clicked() {
-                        if let Some(focused_id) = ui.ctx().memory(|m| m.focused()) {
-                            ui.ctx().memory_mut(|m| m.surrender_focus(focused_id));
-                        }
-                        self.start_shortcut_capture();
-                    }
-                    if current_shortcut.is_some()
-                        && ui.add(secondary_compact_button("クリア")).clicked()
-                    {
-                        self.try_set_active_shortcut(None);
-                    }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 4.0;
+                form_field_label(ui, "ツール名");
+                let name_resp = ui.add_enabled(
+                    !is_capturing,
+                    egui::TextEdit::singleline(&mut self.config.tools[idx].name)
+                        .id_salt(("tool_name_edit", idx))
+                        .margin(egui::Margin::symmetric(10, 7))
+                        .desired_width(f32::INFINITY),
+                );
+                if name_resp.changed() && !self.config.tools[idx].name.trim().is_empty() {
+                    self.loaded_tools[idx].preset.name = self.config.tools[idx].name.clone();
+                    self.sync_tools_to_shared();
+                    self.persist_config();
+                }
+                if name_resp.lost_focus() {
+                    self.normalize_tool_name(idx);
+                    self.sync_tools_to_shared();
+                    self.persist_config();
                 }
             });
 
-            ui.label(
-                egui::RichText::new(
-                    "対象ソフトが最前面のとき、登録したキーで切り替えられます（A〜Z / 0〜9 / テンキー Num0〜Num9・Num/・Num*・Num-・Num+・Num. / F1〜F12、Ctrl / Alt / Shift の複数組み合わせ対応）。",
-                )
-                .size(11.5)
-                .color(COLOR_TEXT_MUTED),
-            );
+            subtle_divider(ui);
+
+            // 2. ショートカットキー（キー入力設定・R10）
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                form_field_label(ui, "ショートカットキー");
+                let current_shortcut = self.config.active_tool().shortcut;
+                let (pill_text, pill_fill, pill_border, pill_text_color, border_w) = if is_capturing
+                {
+                    let time = ui.input(|i| i.time) as f32;
+                    let pulse = 0.5 + 0.5 * (time * 4.5).sin();
+                    let text = match self.capture_preview_modifier.as_deref() {
+                        Some(prefix) => format!("{prefix}  （主キーを押してください / Escで中止）"),
+                        None => "設定したいキーを押してください…  （Escでキャンセル）".to_string(),
+                    };
+                    (
+                        text,
+                        lerp_color(COLOR_INSET_BG, COLOR_ACCENT_SOFT, 0.55 + 0.45 * pulse),
+                        lerp_color(COLOR_ACCENT_BORDER, COLOR_ACCENT, pulse),
+                        COLOR_ACCENT_TEXT,
+                        1.4,
+                    )
+                } else if let Some(sc) = current_shortcut {
+                    (
+                        sc.to_string(),
+                        COLOR_INSET_BG,
+                        COLOR_BORDER_STRONG,
+                        COLOR_TEXT_PRIMARY,
+                        1.0,
+                    )
+                } else {
+                    (
+                        "未設定".to_string(),
+                        COLOR_INSET_BG,
+                        COLOR_BORDER,
+                        COLOR_TEXT_MUTED,
+                        1.0,
+                    )
+                };
+
+                egui::Frame::new()
+                    .fill(pill_fill)
+                    .stroke(egui::Stroke::new(border_w, pill_border))
+                    .corner_radius(egui::CornerRadius::same(9))
+                    .inner_margin(egui::Margin::symmetric(10, 6))
+                    .show(ui, |ui| {
+                        ui.set_width(ui.available_width());
+                        let mut rich = egui::RichText::new(pill_text)
+                            .size(12.5)
+                            .color(pill_text_color);
+                        if is_capturing || current_shortcut.is_some() {
+                            rich = rich.strong();
+                        }
+                        ui.add(egui::Label::new(rich).truncate());
+                    });
+
+                ui.horizontal(|ui| {
+                    if is_capturing {
+                        if secondary_compact_button(ui, "cancel_capture_btn", "キャンセル")
+                            .clicked()
+                        {
+                            self.stop_shortcut_capture();
+                        }
+                    } else {
+                        if standard_action_button(ui, "capture_shortcut_btn", "キーを入力して設定")
+                            .clicked()
+                        {
+                            if let Some(focused_id) = ui.ctx().memory(|m| m.focused()) {
+                                ui.ctx().memory_mut(|m| m.surrender_focus(focused_id));
+                            }
+                            self.start_shortcut_capture();
+                        }
+                        if current_shortcut.is_some()
+                            && secondary_compact_button(ui, "clear_shortcut_btn", "クリア")
+                                .clicked()
+                        {
+                            self.try_set_active_shortcut(None);
+                        }
+                    }
+                });
+
+                ui.label(
+                    egui::RichText::new(
+                        "対象ソフトが最前面のとき、登録したキーで切り替えられます（A〜Z / 0〜9 / テンキー Num0〜Num9・Num/・Num*・Num-・Num+・Num. / F1〜F12、Ctrl / Alt / Shift の複数組み合わせ対応）。",
+                    )
+                    .size(11.5)
+                    .color(COLOR_TEXT_MUTED),
+                );
+            });
 
             subtle_divider(ui);
 
             // 3. 描画音源（R4）
-            form_field_label(ui, "描画音源（WAV / MP3）");
-            let (draw_name, draw_full_path) = self.current_draw_sound_label();
-            show_file_pill(ui, &draw_name, draw_full_path.as_deref());
-            ui.horizontal(|ui| {
-                if ui.button("WAV / MP3 を選ぶ…").clicked() {
-                    self.pick_custom_draw_wav();
-                }
-                let has_custom = self.config.active_tool().custom_wav_path.is_some();
-                if ui
-                    .add_enabled(has_custom, egui::Button::new("標準音源に戻す"))
-                    .clicked()
-                {
-                    self.reset_active_draw_wav();
-                }
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                form_field_label(ui, "描画音源（WAV / MP3）");
+                let (draw_name, draw_full_path) = self.current_draw_sound_label();
+                show_file_pill(ui, &draw_name, draw_full_path.as_deref());
+                ui.horizontal(|ui| {
+                    if standard_action_button(ui, "pick_draw_wav_btn", "WAV / MP3 を選ぶ…")
+                        .clicked()
+                    {
+                        self.pick_custom_draw_wav();
+                    }
+                    let has_custom = self.config.active_tool().custom_wav_path.is_some();
+                    if ui
+                        .add_enabled_ui(has_custom, |ui| {
+                            standard_action_button(ui, "reset_draw_wav_btn", "標準音源に戻す")
+                        })
+                        .inner
+                        .clicked()
+                    {
+                        self.reset_active_draw_wav();
+                    }
+                });
             });
 
             subtle_divider(ui);
 
             // 4. 切替効果音（R11）
-            form_field_label(ui, "切替効果音");
-            let (switch_name, switch_full_path) = self.current_switch_sound_label();
-            show_file_pill(ui, &switch_name, switch_full_path.as_deref());
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 6.0;
+                form_field_label(ui, "切替効果音");
+                let (switch_name, switch_full_path) = self.current_switch_sound_label();
+                show_file_pill(ui, &switch_name, switch_full_path.as_deref());
 
-            let cur_switch = self.config.active_tool().switch_sound.clone();
-            let is_default = cur_switch == SwitchSoundSetting::Default;
-            let is_custom = matches!(cur_switch, SwitchSoundSetting::Custom(_));
-            let is_none = cur_switch == SwitchSoundSetting::None;
+                let cur_switch = self.config.active_tool().switch_sound.clone();
+                let is_default = cur_switch == SwitchSoundSetting::Default;
+                let is_custom = matches!(cur_switch, SwitchSoundSetting::Custom(_));
+                let is_none = cur_switch == SwitchSoundSetting::None;
 
-            ui.horizontal(|ui| {
-                if ui
-                    .add(choice_chip_button("標準効果音", is_default))
-                    .clicked()
-                    && !is_default
-                {
-                    self.set_active_switch_sound(SwitchSoundSetting::Default);
-                }
-                if ui
-                    .add(choice_chip_button("ファイルを選ぶ…", is_custom))
-                    .clicked()
-                {
-                    self.pick_custom_switch_wav();
-                }
-                if ui.add(choice_chip_button("なし", is_none)).clicked() && !is_none {
-                    self.set_active_switch_sound(SwitchSoundSetting::None);
-                }
+                ui.horizontal(|ui| {
+                    if choice_chip_button(ui, "sfx_default_chip", "標準効果音", is_default)
+                        .clicked()
+                        && !is_default
+                    {
+                        self.set_active_switch_sound(SwitchSoundSetting::Default);
+                    }
+                    if choice_chip_button(ui, "sfx_custom_chip", "ファイルを選ぶ…", is_custom)
+                        .clicked()
+                    {
+                        self.pick_custom_switch_wav();
+                    }
+                    if choice_chip_button(ui, "sfx_none_chip", "なし", is_none).clicked()
+                        && !is_none
+                    {
+                        self.set_active_switch_sound(SwitchSoundSetting::None);
+                    }
+                });
             });
         });
     }
@@ -1340,6 +1521,23 @@ impl eframe::App for DrawSoundApp {
                 self.ui_header(ui, status);
             });
 
+        // タブ切替トランジションの進行度（ease-out cubic）
+        let tab_transition = self.tab_transition_start.and_then(|start| {
+            let t = (start.elapsed().as_secs_f32() / TAB_TRANSITION_DURATION.as_secs_f32())
+                .clamp(0.0, 1.0);
+            if t >= 1.0 {
+                self.tab_transition_start = None;
+                None
+            } else {
+                ui.ctx().request_repaint();
+                let eased = 1.0 - (1.0 - t).powi(3);
+                Some((
+                    0.2 + 0.8 * eased,
+                    (1.0 - eased) * 16.0 * self.tab_transition_dir,
+                ))
+            }
+        });
+
         egui::CentralPanel::default()
             .frame(
                 egui::Frame::new()
@@ -1355,27 +1553,183 @@ impl eframe::App for DrawSoundApp {
                     .show(ui, |ui| {
                         ui.spacing_mut().item_spacing = egui::vec2(8.0, 10.0);
 
-                        match self.active_tab {
+                        let render_tab = |app: &mut Self, ui: &mut egui::Ui| match app.active_tab {
                             ActiveTab::Main => {
-                                self.ui_main_tab(ui, status, paused, test_playing, audio_healthy);
+                                app.ui_main_tab(ui, status, paused, test_playing, audio_healthy);
                             }
                             ActiveTab::Tools => {
-                                self.ui_tools_tab(ui, paused);
+                                app.ui_tools_tab(ui, paused);
                             }
                             ActiveTab::Advanced => {
-                                self.ui_advanced_tab(ui);
+                                app.ui_advanced_tab(ui);
                             }
+                        };
+
+                        if let Some((opacity, slide_x)) = tab_transition {
+                            let shifted = ui
+                                .available_rect_before_wrap()
+                                .translate(egui::vec2(slide_x, 0.0));
+                            ui.scope_builder(egui::UiBuilder::new().max_rect(shifted), |ui| {
+                                ui.multiply_opacity(opacity);
+                                render_tab(self, ui);
+                            });
+                        } else {
+                            render_tab(self, ui);
                         }
                     });
             });
     }
 }
 
+#[derive(Clone, Copy)]
+struct AnimatedButtonStyle {
+    fill: egui::Color32,
+    hover_fill: egui::Color32,
+    border: egui::Color32,
+    hover_border: egui::Color32,
+    text: egui::Color32,
+    hover_text: egui::Color32,
+    corner_radius: f32,
+    font_size: f32,
+    min_size: egui::Vec2,
+    padding: egui::Vec2,
+    border_width: f32,
+}
+
+fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
+    let t = t.clamp(0.0, 1.0);
+    let lerp_u8 =
+        |x: u8, y: u8| -> u8 { (f32::from(x) + (f32::from(y) - f32::from(x)) * t).round() as u8 };
+    egui::Color32::from_rgba_unmultiplied(
+        lerp_u8(a.r(), b.r()),
+        lerp_u8(a.g(), b.g()),
+        lerp_u8(a.b(), b.b()),
+        lerp_u8(a.a(), b.a()),
+    )
+}
+
+fn scale_alpha(color: egui::Color32, factor: f32) -> egui::Color32 {
+    let alpha = (f32::from(color.a()) * factor.clamp(0.0, 1.0)).round() as u8;
+    egui::Color32::from_rgba_premultiplied(color.r(), color.g(), color.b(), alpha)
+}
+
+fn lerp_button_style(
+    a: AnimatedButtonStyle,
+    b: AnimatedButtonStyle,
+    t: f32,
+) -> AnimatedButtonStyle {
+    let t = t.clamp(0.0, 1.0);
+    AnimatedButtonStyle {
+        fill: lerp_color(a.fill, b.fill, t),
+        hover_fill: lerp_color(a.hover_fill, b.hover_fill, t),
+        border: lerp_color(a.border, b.border, t),
+        hover_border: lerp_color(a.hover_border, b.hover_border, t),
+        text: lerp_color(a.text, b.text, t),
+        hover_text: lerp_color(a.hover_text, b.hover_text, t),
+        corner_radius: egui::lerp(a.corner_radius..=b.corner_radius, t),
+        font_size: egui::lerp(a.font_size..=b.font_size, t),
+        min_size: egui::lerp(a.min_size..=b.min_size, t),
+        padding: egui::lerp(a.padding..=b.padding, t),
+        border_width: egui::lerp(a.border_width..=b.border_width, t),
+    }
+}
+
+fn animated_button(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    label: &str,
+    style: AnimatedButtonStyle,
+) -> egui::Response {
+    let enabled = ui.is_enabled();
+    let font_id = egui::FontId::proportional(style.font_size);
+    let galley = ui
+        .painter()
+        .layout_no_wrap(label.to_string(), font_id.clone(), style.text);
+    let desired_size = (galley.size() + style.padding * 2.0).max(style.min_size);
+
+    let (rect, response) = ui.allocate_exact_size(desired_size, egui::Sense::click());
+    let id = ui.make_persistent_id(id_salt);
+
+    if enabled && response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let hover_t = if enabled {
+            ui.ctx().animate_bool_with_time(
+                id.with("hover"),
+                response.hovered(),
+                HOVER_ANIM_SECONDS,
+            )
+        } else {
+            0.0
+        };
+        let press_t = if enabled {
+            ui.ctx().animate_bool_with_time(
+                id.with("press"),
+                response.is_pointer_button_down_on(),
+                0.08,
+            )
+        } else {
+            0.0
+        };
+
+        let y_offset = -hover_t * 1.2 + press_t * 1.4;
+        let draw_rect = rect.translate(egui::vec2(0.0, y_offset));
+
+        if hover_t > 0.01 {
+            ui.painter().rect_filled(
+                rect.translate(egui::vec2(0.0, 1.5)),
+                style.corner_radius,
+                scale_alpha(COLOR_SOFT_SHADOW, hover_t),
+            );
+        }
+
+        let (fill, border, text_color) = if enabled {
+            (
+                lerp_color(style.fill, style.hover_fill, hover_t),
+                lerp_color(style.border, style.hover_border, hover_t),
+                lerp_color(style.text, style.hover_text, hover_t),
+            )
+        } else {
+            (COLOR_INSET_BG, COLOR_BORDER, COLOR_TEXT_MUTED)
+        };
+
+        let stroke = if style.border_width > 0.0 {
+            egui::Stroke::new(style.border_width, border)
+        } else {
+            egui::Stroke::NONE
+        };
+
+        ui.painter().rect(
+            draw_rect,
+            style.corner_radius,
+            fill,
+            stroke,
+            egui::StrokeKind::Inside,
+        );
+
+        let painted_galley = ui
+            .painter()
+            .layout_no_wrap(label.to_string(), font_id, text_color);
+        let text_pos = draw_rect.center() - painted_galley.size() * 0.5;
+        ui.painter().galley(text_pos, painted_galley, text_color);
+    }
+
+    response
+}
+
 fn section_card(ui: &mut egui::Ui, add_contents: impl FnOnce(&mut egui::Ui)) {
     egui::Frame::new()
         .fill(COLOR_CARD_BG)
         .stroke(egui::Stroke::new(1.0, COLOR_BORDER))
-        .corner_radius(egui::CornerRadius::same(10))
+        .corner_radius(egui::CornerRadius::same(13))
+        .shadow(egui::Shadow {
+            offset: [0, 2],
+            blur: 8,
+            spread: 0,
+            color: COLOR_CARD_SHADOW,
+        })
         .inner_margin(egui::Margin::symmetric(14, 12))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1400,48 +1754,102 @@ fn form_field_label(ui: &mut egui::Ui, text: &str) {
     );
 }
 
-fn secondary_compact_button(label: &str) -> egui::Button<'_> {
-    egui::Button::new(
-        egui::RichText::new(label)
-            .size(11.5)
-            .color(COLOR_TEXT_SECONDARY),
+fn secondary_compact_button(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    label: &str,
+) -> egui::Response {
+    animated_button(
+        ui,
+        id_salt,
+        label,
+        AnimatedButtonStyle {
+            fill: COLOR_CONTROL_BG,
+            hover_fill: COLOR_CONTROL_HOVER,
+            border: COLOR_BORDER_STRONG,
+            hover_border: COLOR_ACCENT,
+            text: COLOR_TEXT_SECONDARY,
+            hover_text: COLOR_ACCENT_TEXT,
+            corner_radius: 8.0,
+            font_size: 11.5,
+            min_size: egui::vec2(0.0, 23.0),
+            padding: egui::vec2(9.0, 3.0),
+            border_width: 1.0,
+        },
     )
-    .fill(COLOR_CONTROL_BG)
-    .stroke(egui::Stroke::new(1.0, COLOR_BORDER))
-    .corner_radius(egui::CornerRadius::same(6))
-    .min_size(egui::vec2(0.0, 22.0))
 }
 
-fn choice_chip_button(label: &str, selected: bool) -> egui::Button<'_> {
-    let (fill, stroke, text_color) = if selected {
-        (
-            COLOR_ACCENT_SOFT,
-            egui::Stroke::new(1.0, COLOR_ACCENT),
-            COLOR_ACCENT_TEXT,
-        )
-    } else {
-        (
-            COLOR_CONTROL_BG,
-            egui::Stroke::new(1.0, COLOR_BORDER),
-            COLOR_TEXT_PRIMARY,
-        )
+fn standard_action_button(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt,
+    label: &str,
+) -> egui::Response {
+    animated_button(
+        ui,
+        id_salt,
+        label,
+        AnimatedButtonStyle {
+            fill: COLOR_CONTROL_BG,
+            hover_fill: COLOR_CONTROL_HOVER,
+            border: COLOR_BORDER_STRONG,
+            hover_border: COLOR_ACCENT,
+            text: COLOR_TEXT_PRIMARY,
+            hover_text: COLOR_ACCENT_TEXT,
+            corner_radius: 9.0,
+            font_size: 12.0,
+            min_size: egui::vec2(0.0, 27.0),
+            padding: egui::vec2(11.0, 4.0),
+            border_width: 1.0,
+        },
+    )
+}
+
+fn choice_chip_button(
+    ui: &mut egui::Ui,
+    id_salt: impl egui::AsIdSalt + Copy,
+    label: &str,
+    selected: bool,
+) -> egui::Response {
+    let unselected_style = AnimatedButtonStyle {
+        fill: COLOR_CONTROL_BG,
+        hover_fill: COLOR_CONTROL_HOVER,
+        border: COLOR_BORDER_STRONG,
+        hover_border: COLOR_ACCENT_BORDER,
+        text: COLOR_TEXT_PRIMARY,
+        hover_text: COLOR_ACCENT_TEXT,
+        corner_radius: 13.0,
+        font_size: 12.0,
+        min_size: egui::vec2(0.0, 27.0),
+        padding: egui::vec2(12.0, 4.0),
+        border_width: 1.0,
     };
-    let mut text = egui::RichText::new(label).size(12.5).color(text_color);
-    if selected {
-        text = text.strong();
-    }
-    egui::Button::new(text)
-        .fill(fill)
-        .stroke(stroke)
-        .corner_radius(egui::CornerRadius::same(6))
-        .min_size(egui::vec2(0.0, 26.0))
+    let selected_style = AnimatedButtonStyle {
+        fill: COLOR_ACCENT_SOFT,
+        hover_fill: COLOR_ACCENT_SOFT_HOVER,
+        border: COLOR_ACCENT,
+        hover_border: COLOR_ACCENT_HOVER,
+        text: COLOR_ACCENT_TEXT,
+        hover_text: COLOR_ACCENT_TEXT,
+        corner_radius: 13.0,
+        font_size: 12.0,
+        min_size: egui::vec2(0.0, 27.0),
+        padding: egui::vec2(12.0, 4.0),
+        border_width: 1.5,
+    };
+    let state_t = ui.ctx().animate_bool_with_time(
+        ui.make_persistent_id(id_salt).with("state"),
+        selected,
+        STATE_ANIM_SECONDS,
+    );
+    let style = lerp_button_style(unselected_style, selected_style, state_t);
+    animated_button(ui, id_salt, label, style)
 }
 
 fn show_file_pill(ui: &mut egui::Ui, label: &str, full_path: Option<&str>) {
     egui::Frame::new()
         .fill(COLOR_INSET_BG)
         .stroke(egui::Stroke::new(1.0, COLOR_BORDER))
-        .corner_radius(egui::CornerRadius::same(6))
+        .corner_radius(egui::CornerRadius::same(9))
         .inner_margin(egui::Margin::symmetric(10, 6))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1465,7 +1873,7 @@ fn labeled_toggle_row(
     description: &str,
     enabled: &mut bool,
 ) -> bool {
-    const TOGGLE_WIDTH: f32 = 38.0;
+    const TOGGLE_WIDTH: f32 = 40.0;
     const GAP: f32 = 12.0;
 
     let mut changed = false;
@@ -1523,6 +1931,7 @@ fn modulation_row(
     enabled: &mut bool,
     strength: &mut u8,
 ) -> (bool, bool) {
+    const LABEL_WIDTH: f32 = 44.0;
     let mut mod_changed = false;
     let mut should_persist = false;
 
@@ -1531,32 +1940,40 @@ fn modulation_row(
         should_persist = true;
     }
 
-    ui.horizontal(|ui| {
-        ui.label(
-            egui::RichText::new(slider_label)
-                .size(12.0)
-                .color(if *enabled {
-                    COLOR_TEXT_SECONDARY
-                } else {
-                    COLOR_TEXT_MUTED
-                }),
-        );
-        let slider_w = (ui.available_width() - 62.0).max(110.0);
-        ui.spacing_mut().slider_width = slider_w;
-        let resp = ui.add_enabled(*enabled, egui::Slider::new(strength, 0..=100).suffix("%"));
-        if resp.changed() {
-            mod_changed = true;
-        }
-        if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
-            should_persist = true;
-        }
+    let enabled_t = ui.ctx().animate_bool_with_time(
+        ui.make_persistent_id(("mod_row_opacity", title)),
+        *enabled,
+        0.16,
+    );
+
+    ui.scope(|ui| {
+        ui.multiply_opacity(0.45 + 0.55 * enabled_t);
+        ui.horizontal(|ui| {
+            ui.add_sized(
+                egui::vec2(LABEL_WIDTH, 20.0),
+                egui::Label::new(
+                    egui::RichText::new(slider_label)
+                        .size(12.0)
+                        .color(COLOR_TEXT_SECONDARY),
+                ),
+            );
+            let slider_w = (ui.available_width() - 62.0).max(110.0);
+            ui.spacing_mut().slider_width = slider_w;
+            let resp = ui.add_enabled(*enabled, egui::Slider::new(strength, 0..=100).suffix("%"));
+            if resp.changed() {
+                mod_changed = true;
+            }
+            if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                should_persist = true;
+            }
+        });
     });
 
     (mod_changed, should_persist)
 }
 
 fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
-    let desired_size = egui::vec2(38.0, 20.0);
+    let desired_size = egui::vec2(40.0, 22.0);
     let (rect, mut response) = ui.allocate_exact_size(desired_size, egui::Sense::click());
     if response.hovered() {
         ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
@@ -1570,59 +1987,70 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
 
     if ui.is_rect_visible(rect) {
         let how_on = ui.ctx().animate_bool_responsive(response.id, *on);
-        let radius = 0.5 * rect.height();
-        let bg_fill = if *on {
-            COLOR_ACCENT
-        } else if response.hovered() {
-            COLOR_CONTROL_HOVER
-        } else {
-            COLOR_CONTROL_BG
-        };
-        let border = if *on {
-            COLOR_ACCENT
-        } else {
-            COLOR_BORDER_STRONG
-        };
-
-        ui.painter().rect(
-            rect,
-            radius,
-            bg_fill,
-            egui::Stroke::new(1.0, border),
-            egui::StrokeKind::Inside,
+        let hover_t = ui.ctx().animate_bool_with_time(
+            response.id.with("hover"),
+            response.hovered(),
+            HOVER_ANIM_SECONDS,
         );
+        let radius = 0.5 * rect.height();
+        let off_fill = lerp_color(COLOR_TOGGLE_OFF, COLOR_TOGGLE_OFF_HOVER, hover_t);
+        let on_fill = lerp_color(COLOR_ACCENT, COLOR_ACCENT_HOVER, hover_t);
+        let bg_fill = lerp_color(off_fill, on_fill, how_on);
+
+        ui.painter().rect_filled(rect, radius, bg_fill);
+
         let circle_x = egui::lerp((rect.left() + radius)..=(rect.right() - radius), how_on);
         let center = egui::pos2(circle_x, rect.center().y);
-        let knob_color = if *on {
-            COLOR_ACCENT_TEXT
-        } else {
-            COLOR_TEXT_SECONDARY
-        };
-        ui.painter().circle_filled(center, radius - 3.0, knob_color);
+        let knob_radius = radius - 3.0 + hover_t * 0.6;
+        ui.painter().circle_filled(
+            center + egui::vec2(0.0, 1.0),
+            knob_radius,
+            COLOR_SOFT_SHADOW,
+        );
+        ui.painter()
+            .circle_filled(center, knob_radius, COLOR_ON_ACCENT);
     }
 
     response
 }
 
 fn show_status_pill(ui: &mut egui::Ui, status: AppStatus) {
-    let (text, dot_color, bg_color, border_color) = status_badge(status);
+    let (text, dot_color, bg_color, border_color, text_color) = status_badge(status);
+    let is_live = matches!(status, AppStatus::Playing | AppStatus::TestPlaying);
+    if is_live {
+        ui.ctx().request_repaint();
+    }
+
     egui::Frame::new()
         .fill(bg_color)
         .stroke(egui::Stroke::new(1.0, border_color))
-        .corner_radius(egui::CornerRadius::same(12))
+        .corner_radius(egui::CornerRadius::same(14))
         .inner_margin(egui::Margin::symmetric(10, 4))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 6.0;
                 let (dot_rect, _) =
-                    ui.allocate_exact_size(egui::vec2(8.0, 8.0), egui::Sense::hover());
-                ui.painter()
-                    .circle_filled(dot_rect.center(), 4.0, dot_color);
+                    ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
+                let center = dot_rect.center();
+                if is_live {
+                    let time = ui.input(|i| i.time);
+                    let phase = ((time % 1.4) / 1.4) as f32;
+                    let ring_radius = 4.0 + phase * 5.0;
+                    let ring_alpha = ((1.0 - phase).powi(2) * 145.0).round() as u8;
+                    let ring_color = egui::Color32::from_rgba_unmultiplied(
+                        dot_color.r(),
+                        dot_color.g(),
+                        dot_color.b(),
+                        ring_alpha,
+                    );
+                    ui.painter().circle_filled(center, ring_radius, ring_color);
+                }
+                ui.painter().circle_filled(center, 4.0, dot_color);
                 ui.label(
                     egui::RichText::new(text)
                         .strong()
                         .size(12.5)
-                        .color(COLOR_TEXT_PRIMARY),
+                        .color(text_color),
                 );
             });
         });
@@ -1760,40 +2188,54 @@ fn spawn_monitor_thread(
     })
 }
 
-fn status_badge(status: AppStatus) -> (&'static str, egui::Color32, egui::Color32, egui::Color32) {
-    let (dot, bg, border) = match status {
+fn status_badge(
+    status: AppStatus,
+) -> (
+    &'static str,
+    egui::Color32,
+    egui::Color32,
+    egui::Color32,
+    egui::Color32,
+) {
+    let (dot, bg, border, text) = match status {
         AppStatus::Playing => (
-            egui::Color32::from_rgb(63, 185, 80),
-            egui::Color32::from_rgb(24, 46, 33),
-            egui::Color32::from_rgb(48, 112, 65),
+            egui::Color32::from_rgb(47, 184, 162),
+            egui::Color32::from_rgb(224, 247, 243),
+            egui::Color32::from_rgb(140, 221, 203),
+            egui::Color32::from_rgb(21, 115, 99),
         ),
         AppStatus::TestPlaying => (
-            egui::Color32::from_rgb(165, 118, 240),
-            egui::Color32::from_rgb(41, 30, 62),
-            egui::Color32::from_rgb(104, 72, 162),
+            egui::Color32::from_rgb(126, 127, 242),
+            egui::Color32::from_rgb(239, 239, 255),
+            egui::Color32::from_rgb(196, 197, 250),
+            egui::Color32::from_rgb(73, 74, 176),
         ),
         AppStatus::Idle => (
-            egui::Color32::from_rgb(88, 166, 255),
-            egui::Color32::from_rgb(24, 38, 58),
-            egui::Color32::from_rgb(52, 92, 148),
+            egui::Color32::from_rgb(79, 164, 245),
+            egui::Color32::from_rgb(235, 245, 255),
+            egui::Color32::from_rgb(181, 216, 250),
+            egui::Color32::from_rgb(34, 96, 158),
         ),
         AppStatus::WaitingForTargetApp => (
-            egui::Color32::from_rgb(218, 165, 48),
-            egui::Color32::from_rgb(52, 42, 22),
-            egui::Color32::from_rgb(126, 98, 36),
+            egui::Color32::from_rgb(239, 169, 67),
+            egui::Color32::from_rgb(255, 247, 232),
+            egui::Color32::from_rgb(247, 215, 158),
+            egui::Color32::from_rgb(158, 102, 20),
         ),
         AppStatus::Paused => (
-            egui::Color32::from_rgb(148, 156, 170),
-            egui::Color32::from_rgb(38, 41, 49),
-            egui::Color32::from_rgb(76, 82, 96),
+            egui::Color32::from_rgb(143, 168, 170),
+            egui::Color32::from_rgb(239, 245, 245),
+            egui::Color32::from_rgb(206, 221, 222),
+            egui::Color32::from_rgb(76, 102, 104),
         ),
         AppStatus::NoTargetSelected => (
-            egui::Color32::from_rgb(242, 98, 90),
-            egui::Color32::from_rgb(56, 28, 31),
-            egui::Color32::from_rgb(146, 58, 62),
+            egui::Color32::from_rgb(235, 96, 112),
+            egui::Color32::from_rgb(255, 240, 242),
+            egui::Color32::from_rgb(245, 188, 194),
+            egui::Color32::from_rgb(186, 52, 68),
         ),
     };
-    (status.label(), dot, bg, border)
+    (status.label(), dot, bg, border, text)
 }
 
 fn show_error_box(ui: &mut egui::Ui, message: &str, dismiss: Option<&mut bool>) {
@@ -1803,7 +2245,7 @@ fn show_error_box(ui: &mut egui::Ui, message: &str, dismiss: Option<&mut bool>) 
     egui::Frame::new()
         .fill(COLOR_DANGER_BG)
         .stroke(egui::Stroke::new(1.0, COLOR_DANGER_BORDER))
-        .corner_radius(egui::CornerRadius::same(8))
+        .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(12, 9))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
@@ -1826,16 +2268,21 @@ fn show_error_box(ui: &mut egui::Ui, message: &str, dismiss: Option<&mut bool>) 
                             );
                         },
                     );
-                    let close_btn = egui::Button::new(
-                        egui::RichText::new("閉じる")
-                            .size(11.5)
-                            .color(COLOR_DANGER_TEXT),
-                    )
-                    .fill(egui::Color32::from_rgb(78, 36, 43))
-                    .stroke(egui::Stroke::new(1.0, COLOR_DANGER_BORDER))
-                    .corner_radius(egui::CornerRadius::same(5))
-                    .min_size(egui::vec2(CLOSE_BTN_WIDTH, 22.0));
-                    if ui.add(close_btn).clicked() {
+                    let close_style = AnimatedButtonStyle {
+                        fill: COLOR_CARD_BG,
+                        hover_fill: COLOR_DANGER_HOVER,
+                        border: COLOR_DANGER_BORDER,
+                        hover_border: COLOR_DANGER_TEXT,
+                        text: COLOR_DANGER_TEXT,
+                        hover_text: COLOR_DANGER_TEXT,
+                        corner_radius: 7.0,
+                        font_size: 11.5,
+                        min_size: egui::vec2(CLOSE_BTN_WIDTH, 22.0),
+                        padding: egui::vec2(8.0, 2.0),
+                        border_width: 1.0,
+                    };
+                    if animated_button(ui, "dismiss_error_btn", "閉じる", close_style).clicked()
+                    {
                         *flag = true;
                     }
                 });
@@ -1852,21 +2299,22 @@ fn show_error_box(ui: &mut egui::Ui, message: &str, dismiss: Option<&mut bool>) 
         });
 }
 
-fn apply_dark_theme(ctx: &egui::Context) {
+fn apply_soda_mint_theme(ctx: &egui::Context) {
     let mut style = (*ctx.global_style()).clone();
 
-    let mut visuals = egui::Visuals::dark();
+    let mut visuals = egui::Visuals::light();
     visuals.panel_fill = COLOR_BG;
     visuals.window_fill = COLOR_CARD_BG;
     visuals.window_stroke = egui::Stroke::new(1.0, COLOR_BORDER);
-    visuals.window_corner_radius = egui::CornerRadius::same(8);
+    visuals.window_corner_radius = egui::CornerRadius::same(12);
     visuals.extreme_bg_color = COLOR_INSET_BG;
     visuals.faint_bg_color = COLOR_INSET_BG;
     visuals.override_text_color = Some(COLOR_TEXT_PRIMARY);
     visuals.selection.bg_fill = COLOR_ACCENT;
-    visuals.selection.stroke = egui::Stroke::new(1.0, COLOR_ACCENT_TEXT);
+    visuals.selection.stroke = egui::Stroke::new(1.0, COLOR_ON_ACCENT);
+    visuals.slider_trailing_fill = true;
 
-    let radius = egui::CornerRadius::same(6);
+    let radius = egui::CornerRadius::same(9);
     visuals.widgets.noninteractive.bg_fill = COLOR_CARD_BG;
     visuals.widgets.noninteractive.weak_bg_fill = COLOR_INSET_BG;
     visuals.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, COLOR_BORDER);
@@ -1875,29 +2323,30 @@ fn apply_dark_theme(ctx: &egui::Context) {
 
     visuals.widgets.inactive.bg_fill = COLOR_CONTROL_BG;
     visuals.widgets.inactive.weak_bg_fill = COLOR_CONTROL_BG;
-    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, COLOR_BORDER);
+    visuals.widgets.inactive.bg_stroke = egui::Stroke::new(1.0, COLOR_BORDER_STRONG);
     visuals.widgets.inactive.fg_stroke = egui::Stroke::new(1.0, COLOR_TEXT_PRIMARY);
     visuals.widgets.inactive.corner_radius = radius;
 
     visuals.widgets.hovered.bg_fill = COLOR_CONTROL_HOVER;
     visuals.widgets.hovered.weak_bg_fill = COLOR_CONTROL_HOVER;
-    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.0, COLOR_BORDER_STRONG);
-    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, COLOR_TEXT_PRIMARY);
+    visuals.widgets.hovered.bg_stroke = egui::Stroke::new(1.2, COLOR_ACCENT);
+    visuals.widgets.hovered.fg_stroke = egui::Stroke::new(1.0, COLOR_ACCENT_TEXT);
     visuals.widgets.hovered.corner_radius = radius;
 
     visuals.widgets.active.bg_fill = COLOR_CONTROL_ACTIVE;
     visuals.widgets.active.weak_bg_fill = COLOR_CONTROL_ACTIVE;
-    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.0, COLOR_ACCENT);
+    visuals.widgets.active.bg_stroke = egui::Stroke::new(1.5, COLOR_ACCENT);
     visuals.widgets.active.fg_stroke = egui::Stroke::new(1.0, COLOR_ACCENT_TEXT);
     visuals.widgets.active.corner_radius = radius;
 
     visuals.widgets.open.bg_fill = COLOR_CONTROL_HOVER;
     visuals.widgets.open.weak_bg_fill = COLOR_CONTROL_HOVER;
-    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.0, COLOR_ACCENT);
+    visuals.widgets.open.bg_stroke = egui::Stroke::new(1.2, COLOR_ACCENT);
     visuals.widgets.open.fg_stroke = egui::Stroke::new(1.0, COLOR_TEXT_PRIMARY);
     visuals.widgets.open.corner_radius = radius;
 
     style.visuals = visuals;
+    style.animation_time = 0.16;
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.combo_height = 240.0;
@@ -1920,20 +2369,23 @@ fn apply_dark_theme(ctx: &egui::Context) {
 }
 
 fn install_japanese_font(ctx: &egui::Context) {
-    const CANDIDATES: &[&str] = &[
-        r"C:\Windows\Fonts\YuGothM.ttc",
-        r"C:\Windows\Fonts\YuGothR.ttc",
-        r"C:\Windows\Fonts\meiryo.ttc",
-        r"C:\Windows\Fonts\msgothic.ttc",
+    // Windows の日本語フォント（特に游ゴシック）は egui 上で行ボックスの上寄りに
+    // 描画されやすいため、y_offset_factor で視覚的な垂直中央へ補正する。
+    const CANDIDATES: &[(&str, f32)] = &[
+        (r"C:\Windows\Fonts\YuGothM.ttc", 0.19),
+        (r"C:\Windows\Fonts\YuGothR.ttc", 0.19),
+        (r"C:\Windows\Fonts\meiryo.ttc", 0.14),
+        (r"C:\Windows\Fonts\msgothic.ttc", 0.10),
     ];
 
-    for path in CANDIDATES {
+    for &(path, y_offset_factor) in CANDIDATES {
         if let Ok(bytes) = fs::read(Path::new(path)) {
             let mut fonts = egui::FontDefinitions::default();
-            fonts.font_data.insert(
-                "windows_jp".to_owned(),
-                Arc::new(egui::FontData::from_owned(bytes)),
-            );
+            let mut font_data = egui::FontData::from_owned(bytes);
+            font_data.tweak.y_offset_factor = y_offset_factor;
+            fonts
+                .font_data
+                .insert("windows_jp".to_owned(), Arc::new(font_data));
             if let Some(family) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
                 family.insert(0, "windows_jp".to_owned());
             }
