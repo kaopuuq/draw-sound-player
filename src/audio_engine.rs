@@ -58,8 +58,8 @@ impl LoopPlayer {
     }
 
     pub fn set_modulation(&mut self, speed_volume_gain: f32, playback_rate: f32, pan: f32) {
-        self.target_speed_volume = speed_volume_gain.clamp(0.0, 1.5);
-        self.target_playback_rate = playback_rate.clamp(0.5, 2.0);
+        self.target_speed_volume = speed_volume_gain.clamp(0.0, 3.0);
+        self.target_playback_rate = playback_rate.clamp(0.25, 3.0);
         self.target_pan = pan.clamp(-1.0, 1.0);
     }
 
@@ -118,12 +118,12 @@ impl LoopPlayer {
                 self.current_speed_volume = approach(
                     self.current_speed_volume,
                     self.target_speed_volume,
-                    param_step,
+                    param_step * 2.5,
                 );
                 self.current_playback_rate = approach(
                     self.current_playback_rate,
                     self.target_playback_rate,
-                    param_step,
+                    param_step * 2.5,
                 );
                 self.current_pan = approach(self.current_pan, self.target_pan, param_step * 2.0);
             }
@@ -467,5 +467,36 @@ mod tests {
         }
         assert!(left[80..].iter().all(|&s| s == 0.0));
         assert!(right.iter().all(|&s| s.abs() < 1e-5));
+    }
+
+    #[test]
+    fn speed_volume_boost_above_unity_and_high_playback_rate_are_applied() {
+        // 振幅 0.00, 0.01, ..., 0.39 のランプ波（40フレーム）を音量 2.5 倍・再生速度 2.2 倍で再生
+        let samples: Vec<f32> = (0..40).map(|i| i as f32 * 0.01).collect();
+        let clip = Arc::new(AudioClip::from_interleaved(samples, 1, 1000).expect("ramp clip"));
+        let mut player = LoopPlayer::new(clip, 1.0);
+        player.set_playing(true);
+        player.set_modulation(2.5, 2.2, 0.0);
+
+        // フェードインとモジュレーション追従を完了させる
+        let mut warmup = vec![0.0; 40];
+        player.render_interleaved(&mut warmup, 1, 1000);
+
+        let mut buf = vec![0.0; 12];
+        player.render_interleaved(&mut buf, 1, 1000);
+
+        // 折り返しを除いた隣接フレーム差が 0.01 * 2.5 * 2.2 = 0.055 であることを確認
+        // （旧上限 1.5 / 2.0 のままだと 0.030 になり失敗する）
+        let positive_diffs: Vec<f32> = buf
+            .windows(2)
+            .map(|w| w[1] - w[0])
+            .filter(|&d| d > 0.0)
+            .collect();
+        assert!(!positive_diffs.is_empty());
+        for d in positive_diffs {
+            assert!((d - 0.055).abs() < 1e-3, "expected step 0.055, got {d}");
+        }
+        // ピーク付近が 0.39 * 1.5 (=0.585) を超えて 2.5 倍ブーストされていることも確認
+        assert!(buf.iter().copied().fold(0.0_f32, f32::max) > 0.7);
     }
 }

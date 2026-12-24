@@ -288,8 +288,9 @@ impl DrawingDetector {
             let speed_volume_gain = if self.modulation.speed_volume_enabled
                 && self.modulation.speed_volume_strength > 0.0
             {
-                let min_gain = 1.0 - 0.65 * self.modulation.speed_volume_strength;
-                min_gain + (1.0 - min_gain) * norm
+                let min_gain = 1.0 - 0.75 * self.modulation.speed_volume_strength;
+                let max_gain = 1.0 + 1.50 * self.modulation.speed_volume_strength;
+                min_gain + (max_gain - min_gain) * norm
             } else {
                 1.0
             };
@@ -297,8 +298,8 @@ impl DrawingDetector {
             let playback_rate = if self.modulation.speed_pitch_enabled
                 && self.modulation.speed_pitch_strength > 0.0
             {
-                let min_rate = 1.0 - 0.25 * self.modulation.speed_pitch_strength;
-                let max_rate = 1.0 + 0.35 * self.modulation.speed_pitch_strength;
+                let min_rate = 1.0 - 0.45 * self.modulation.speed_pitch_strength;
+                let max_rate = 1.0 + 1.20 * self.modulation.speed_pitch_strength;
                 min_rate + (max_rate - min_rate) * norm
             } else {
                 1.0
@@ -648,19 +649,21 @@ mod tests {
             pan_strength: 0.0,
         });
 
-        // ゆっくり描く（100ms で 10px = 100 px/s）
+        // ゆっくり描く（100ms で 8px = 80 px/s -> 下限 0.25 倍 / 0.55 倍）
         d.update(snap(0, true, true, true, (100, 100)));
-        let slow = d.update(snap(100, true, true, true, (110, 100)));
+        let slow = d.update(snap(100, true, true, true, (108, 100)));
         assert!(slow.should_play);
 
-        // 速く描く（10ms で 30px = 3000 px/s）
-        d.update(snap(120, true, true, false, (110, 100)));
+        // 速く描く（10ms で 30px = 3000 px/s -> 上限 2.5 倍 / 2.2 倍）
+        d.update(snap(120, true, true, false, (108, 100)));
         d.update(snap(130, true, true, true, (100, 100)));
         let fast = d.update(snap(140, true, true, true, (130, 100)));
         assert!(fast.should_play);
 
-        assert!(fast.speed_volume_gain > slow.speed_volume_gain);
-        assert!(fast.playback_rate > slow.playback_rate);
+        assert!((slow.speed_volume_gain - 0.25).abs() < 1e-4);
+        assert!((slow.playback_rate - 0.55).abs() < 1e-4);
+        assert!((fast.speed_volume_gain - 2.5).abs() < 1e-4);
+        assert!((fast.playback_rate - 2.2).abs() < 1e-4);
 
         // OFF にすると常に 1.0 になる
         d.set_modulation(ModulationSettings {
