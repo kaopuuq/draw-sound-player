@@ -67,8 +67,10 @@ const COLOR_DANGER_TEXT: egui::Color32 = egui::Color32::from_rgb(196, 61, 75);
 
 const COLOR_TOGGLE_OFF: egui::Color32 = egui::Color32::from_rgb(207, 229, 225);
 const COLOR_TOGGLE_OFF_HOVER: egui::Color32 = egui::Color32::from_rgb(190, 219, 214);
-const COLOR_SOFT_SHADOW: egui::Color32 = egui::Color32::from_rgba_premultiplied(41, 120, 110, 18);
-const COLOR_CARD_SHADOW: egui::Color32 = egui::Color32::from_rgba_premultiplied(38, 108, 100, 14);
+const COLOR_SOFT_SHADOW: egui::Color32 =
+    egui::Color32::from_rgba_unmultiplied_const(41, 120, 110, 18);
+const COLOR_CARD_SHADOW: egui::Color32 =
+    egui::Color32::from_rgba_unmultiplied_const(38, 108, 100, 14);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 enum ActiveTab {
@@ -619,10 +621,10 @@ impl DrawSoundApp {
         }
     }
 
-    fn ui_header(&mut self, ui: &mut egui::Ui, status: AppStatus) {
+    fn ui_header(&mut self, ui: &mut egui::Ui, status: AppStatus, window_focused: bool) {
         // 1段目：ステータスバッジ
         ui.horizontal(|ui| {
-            show_status_pill(ui, status);
+            show_status_pill(ui, status, window_focused);
         });
 
         ui.add_space(10.0);
@@ -1518,7 +1520,7 @@ impl eframe::App for DrawSoundApp {
             )
             .show_separator_line(false)
             .show(ui, |ui| {
-                self.ui_header(ui, status);
+                self.ui_header(ui, status, window_focused);
             });
 
         // タブ切替トランジションの進行度（ease-out cubic）
@@ -1609,8 +1611,7 @@ fn lerp_color(a: egui::Color32, b: egui::Color32, t: f32) -> egui::Color32 {
 }
 
 fn scale_alpha(color: egui::Color32, factor: f32) -> egui::Color32 {
-    let alpha = (f32::from(color.a()) * factor.clamp(0.0, 1.0)).round() as u8;
-    egui::Color32::from_rgba_premultiplied(color.r(), color.g(), color.b(), alpha)
+    color.gamma_multiply(factor.clamp(0.0, 1.0))
 }
 
 fn lerp_button_style(
@@ -2014,11 +2015,13 @@ fn toggle_switch(ui: &mut egui::Ui, on: &mut bool) -> egui::Response {
     response
 }
 
-fn show_status_pill(ui: &mut egui::Ui, status: AppStatus) {
+fn show_status_pill(ui: &mut egui::Ui, status: AppStatus, window_focused: bool) {
     let (text, dot_color, bg_color, border_color, text_color) = status_badge(status);
-    let is_live = matches!(status, AppStatus::Playing | AppStatus::TestPlaying);
-    if is_live {
-        ui.ctx().request_repaint();
+    // 配信中に背面で連続再描画して負荷をかけないよう、波紋はテスト再生中またはフォーカス中のみ動かす
+    let animate_pulse =
+        status == AppStatus::TestPlaying || (window_focused && status == AppStatus::Playing);
+    if animate_pulse {
+        ui.ctx().request_repaint_after(Duration::from_millis(33));
     }
 
     egui::Frame::new()
@@ -2032,17 +2035,11 @@ fn show_status_pill(ui: &mut egui::Ui, status: AppStatus) {
                 let (dot_rect, _) =
                     ui.allocate_exact_size(egui::vec2(12.0, 12.0), egui::Sense::hover());
                 let center = dot_rect.center();
-                if is_live {
+                if animate_pulse {
                     let time = ui.input(|i| i.time);
                     let phase = ((time % 1.4) / 1.4) as f32;
                     let ring_radius = 4.0 + phase * 5.0;
-                    let ring_alpha = ((1.0 - phase).powi(2) * 145.0).round() as u8;
-                    let ring_color = egui::Color32::from_rgba_unmultiplied(
-                        dot_color.r(),
-                        dot_color.g(),
-                        dot_color.b(),
-                        ring_alpha,
-                    );
+                    let ring_color = dot_color.gamma_multiply((1.0 - phase).powi(2) * 0.55);
                     ui.painter().circle_filled(center, ring_radius, ring_color);
                 }
                 ui.painter().circle_filled(center, 4.0, dot_color);
