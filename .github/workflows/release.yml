@@ -14,22 +14,32 @@ jobs:
     runs-on: windows-latest
     permissions:
       contents: write
+    env:
+      RUSTFLAGS: "-C target-feature=+crt-static"
+      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
+
+      - name: Windows Defender のスキャン対象からビルド先を除外
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Add-MpPreference -ExclusionPath "${{ github.workspace }}"
+          Add-MpPreference -ExclusionPath "$env:USERPROFILE\.cargo"
 
       - uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: stable
 
       - uses: Swatinem/rust-cache@v2
-
-      - name: テスト実行
-        run: cargo test --locked
+        with:
+          shared-key: "windows-release"
 
       - name: Windows 向けリリースビルド
-        env:
-          RUSTFLAGS: "-C target-feature=+crt-static"
         run: cargo build --release --locked
+
+      - name: テスト実行
+        run: cargo test --release --locked
 
       - name: 配布用 ZIP を作成
         id: package
