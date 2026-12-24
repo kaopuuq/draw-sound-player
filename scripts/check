@@ -4,12 +4,15 @@
 set -u
 cd "$(dirname "$0")/.." || exit 1
 
+if [ -d "${HOME:-}/.cargo/bin" ]; then
+  PATH="$HOME/.cargo/bin:$PATH"
+fi
+
 project_checks() {
-  # run "表示名" コマンド 引数... の形で、速いものから順に並べる。例:
-  #   run "型チェック" npx tsc --noEmit
-  #   run "lint" npx eslint .
-  #   run "テスト" npm test
-  :
+  run "フォーマット" cargo fmt --all -- --check
+  run "型チェック" cargo check --all-targets
+  run "lint" cargo clippy --all-targets -- -D warnings
+  run "テスト" cargo test
 }
 
 failed=0

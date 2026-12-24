@@ -3,6 +3,9 @@
 !.env.example
 .DS_Store
 
+# Rust / Cargo
+/target/
+
 # エージェントの個人用設定
 AGENTS.override.md
 CLAUDE.local.md
