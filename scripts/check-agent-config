@@ -1,0 +1,54 @@
+#!/usr/bin/env bash
+# どのエージェントから見ても、同じ指示とスキルが読める状態かを確かめる。
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+failed=0
+fail() {
+  echo "- $1"
+  failed=1
+}
+
+# SKILL.mdの先頭にあるfrontmatterから、指定したキーの値を取り出す。
+frontmatter() {
+  awk -v key="$2:" '
+    { sub(/\r$/, "") }
+    NR == 1 && $0 != "---" { exit }
+    NR > 1 && $0 == "---" { exit }
+    index($0, key) == 1 { sub(/^[^:]*:[ \t]*/, ""); print; exit }
+  ' "$1"
+}
+
+if [ "$(tr -d '[:space:]' <CLAUDE.md 2>/dev/null)" != "@AGENTS.md" ]; then
+  fail "CLAUDE.md は「@AGENTS.md」の1行だけにする。指示は AGENTS.md に書く"
+fi
+if ! grep -q '"AGENTS.md"' .gemini/settings.json 2>/dev/null; then
+  fail ".gemini/settings.json の context.fileName に AGENTS.md がない"
+fi
+
+for dir in .agents/skills/*/; do
+  [ -d "$dir" ] || continue
+  name=$(basename "$dir")
+  skill=.agents/skills/$name/SKILL.md
+  if [ ! -f "$skill" ]; then
+    fail "$skill がない"
+    continue
+  fi
+  [ "$(frontmatter "$skill" name)" = "$name" ] || fail "$skill の name がフォルダ名「$name」と一致しない"
+  [ -n "$(frontmatter "$skill" description)" ] || fail "$skill に description がない"
+  [ ".claude/skills/$name/SKILL.md" -ef "$skill" ] || fail ".claude/skills/$name が .agents/skills/$name へのリンクになっていない。./scripts/setup を実行する"
+done
+for entry in .claude/skills/*; do
+  [ -e "$entry" ] || [ -L "$entry" ] || continue
+  name=$(basename "$entry")
+  [ -d ".agents/skills/$name" ] || fail "$entry はClaude Codeからしか読めない。.agents/skills/$name に移して ./scripts/setup を実行する"
+done
+
+# 対象のファイルが欠けるとgrepは見つけた行があっても失敗を返すので、終了コードではなく出力で判定する。
+todo=$(grep -rns 'TODO(setup)' AGENTS.md README.md docs .github)
+if [ -n "$todo" ]; then
+  fail "初期設定が残っている。setup-project スキルで埋める:"
+  printf '%s\n' "$todo"
+fi
+
+exit "$failed"

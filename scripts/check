@@ -1,0 +1,39 @@
+#!/usr/bin/env bash
+# 人、エージェント、git hook、CIのすべてが、このコマンドで合否を判定する。
+# 成功したチェックは1行、失敗したチェックは出力全体を表示する。
+set -u
+cd "$(dirname "$0")/.." || exit 1
+
+project_checks() {
+  # run "表示名" コマンド 引数... の形で、速いものから順に並べる。例:
+  #   run "型チェック" npx tsc --noEmit
+  #   run "lint" npx eslint .
+  #   run "テスト" npm test
+  :
+}
+
+failed=0
+count=0
+run() {
+  local name=$1 out
+  shift
+  count=$((count + 1))
+  if out=$("$@" 2>&1 </dev/null); then
+    echo "ok    $name"
+  else
+    echo "FAIL  $name: $*"
+    printf '%s\n' "$out"
+    failed=1
+  fi
+}
+
+run "エージェント設定" ./scripts/check-agent-config
+
+count=0
+project_checks
+if [ "$count" -eq 0 ]; then
+  echo "FAIL  プロジェクトのチェックが未設定です。scripts/check の project_checks に追加してください。"
+  failed=1
+fi
+
+exit "$failed"

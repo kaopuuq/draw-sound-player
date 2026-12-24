@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# クローン直後と、スキルを追加・削除した後に実行する。何度実行してもよい。
+set -eu
+cd "$(dirname "$0")/.."
+
+if [ ! -e .git ]; then
+  echo "ここはgitリポジトリのルートではありません。先に git init を実行してください。" >&2
+  exit 1
+fi
+
+git config core.hooksPath .githooks
+
+# Claude Codeは .agents/skills を読まないので、.claude/skills からリンクする。
+mkdir -p .claude/skills
+for link in .claude/skills/*; do
+  if [ -L "$link" ] && [ ! -e "$link" ]; then
+    rm "$link"
+  fi
+done
+for dir in .agents/skills/*/; do
+  [ -d "$dir" ] || continue
+  name=$(basename "$dir")
+  link=.claude/skills/$name
+  if [ -e "$link" ] && [ ! -L "$link" ]; then
+    echo "$link がシンボリックリンクではありません。必要な内容を .agents/skills/$name に移し、$link を消してから再実行してください。" >&2
+    exit 1
+  fi
+  ln -sfn "../../.agents/skills/$name" "$link"
+done
+
+echo "準備が完了しました。"

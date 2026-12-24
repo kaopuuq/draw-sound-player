@@ -1,0 +1,18 @@
+name: check
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    # スターター自体は初期設定が済んでいないので、テンプレートリポジトリでは動かさない。
+    if: ${{ !github.event.repository.is_template }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      # TODO(setup): 言語のセットアップと依存関係のインストールをここに書く
+      - run: ./scripts/check
