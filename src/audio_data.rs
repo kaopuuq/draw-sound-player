@@ -5,6 +5,11 @@ use std::fs;
 use std::io::{Cursor, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use symphonia::core::codecs::{CodecParameters, audio::AudioDecoderOptions};
+use symphonia::core::errors::Error as SymphoniaError;
+use symphonia::core::formats::{FormatOptions, TrackType, probe::Hint};
+use symphonia::core::io::{MediaSourceStream, MediaSourceStreamOptions};
+use symphonia::core::meta::MetadataOptions;
 
 pub const DEFAULT_WAV_BYTES: &[u8] = include_bytes!("../assets/default_draw.wav");
 pub const DEFAULT_SWITCH_WAV_BYTES: &[u8] = include_bytes!("../assets/default_switch.wav");
@@ -23,7 +28,7 @@ impl AudioClip {
         sample_rate: u32,
     ) -> Result<Self, AudioLoadError> {
         if channels == 0 || sample_rate == 0 {
-            return Err(AudioLoadError::InvalidWav(
+            return Err(AudioLoadError::InvalidAudio(
                 "チャンネル数またはサンプルレートが 0 です".to_string(),
             ));
         }
@@ -68,9 +73,9 @@ impl AudioClip {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AudioLoadError {
     FileNotFound(PathBuf),
-    NotWavExtension(PathBuf),
+    UnsupportedExtension(PathBuf),
     Io(String),
-    InvalidWav(String),
+    InvalidAudio(String),
     UnsupportedFormat(String),
     EmptyAudio,
 }
@@ -81,15 +86,17 @@ impl fmt::Display for AudioLoadError {
             Self::FileNotFound(path) => {
                 write!(f, "音源ファイルが見つかりません: {}", path.display())
             }
-            Self::NotWavExtension(path) => {
-                write!(f, "WAV 形式（.wav）のみ対応しています: {}", path.display())
-            }
+            Self::UnsupportedExtension(path) => write!(
+                f,
+                "WAV または MP3 形式（.wav / .mp3）のみ対応しています: {}",
+                path.display()
+            ),
             Self::Io(msg) => write!(f, "音源ファイルを読み込めませんでした: {msg}"),
-            Self::InvalidWav(msg) => write!(f, "WAV ファイルの読み込みに失敗しました: {msg}"),
+            Self::InvalidAudio(msg) => write!(f, "音声ファイルの読み込みに失敗しました: {msg}"),
             Self::UnsupportedFormat(msg) => {
-                write!(f, "非対応の WAV 形式です: {msg}")
+                write!(f, "非対応の音声形式です: {msg}")
             }
-            Self::EmptyAudio => write!(f, "音声データが空の WAV ファイルです"),
+            Self::EmptyAudio => write!(f, "音声データが空のファイルです"),
         }
     }
 }
@@ -110,14 +117,17 @@ pub fn default_switch_clip() -> Arc<AudioClip> {
     )
 }
 
-pub fn load_wav_from_path(path: &Path) -> Result<AudioClip, AudioLoadError> {
-    let is_wav_ext = path
-        .extension()
-        .and_then(|ext| ext.to_str())
-        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav"));
-    if !is_wav_ext {
-        return Err(AudioLoadError::NotWavExtension(path.to_path_buf()));
+pub fn load_audio_from_path(path: &Path) -> Result<AudioClip, AudioLoadError> {
+    enum AudioKind {
+        Wav,
+        Mp3,
     }
+
+    let kind = match path.extension().and_then(|ext| ext.to_str()) {
+        Some(ext) if ext.eq_ignore_ascii_case("wav") => AudioKind::Wav,
+        Some(ext) if ext.eq_ignore_ascii_case("mp3") => AudioKind::Mp3,
+        _ => return Err(AudioLoadError::UnsupportedExtension(path.to_path_buf())),
+    };
 
     let bytes = fs::read(path).map_err(|err| {
         if err.kind() == ErrorKind::NotFound {
@@ -127,16 +137,19 @@ pub fn load_wav_from_path(path: &Path) -> Result<AudioClip, AudioLoadError> {
         }
     })?;
 
-    load_wav_from_bytes(&bytes)
+    match kind {
+        AudioKind::Wav => load_wav_from_bytes(&bytes),
+        AudioKind::Mp3 => load_mp3_from_bytes(&bytes),
+    }
 }
 
 pub fn load_wav_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
     let mut reader = WavReader::new(Cursor::new(bytes))
-        .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))?;
+        .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))?;
     let spec = reader.spec();
 
     if spec.channels == 0 || spec.sample_rate == 0 {
-        return Err(AudioLoadError::InvalidWav(
+        return Err(AudioLoadError::InvalidAudio(
             "チャンネル数またはサンプルレートが不正です".to_string(),
         ));
     }
@@ -146,28 +159,28 @@ pub fn load_wav_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
             .samples::<i8>()
             .map(|s| {
                 s.map(|v| (f32::from(v) / 128.0).clamp(-1.0, 1.0))
-                    .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))
+                    .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))
             })
             .collect::<Result<Vec<_>, _>>()?,
         (SampleFormat::Int, 16) => reader
             .samples::<i16>()
             .map(|s| {
                 s.map(|v| (f32::from(v) / 32_768.0).clamp(-1.0, 1.0))
-                    .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))
+                    .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))
             })
             .collect::<Result<Vec<_>, _>>()?,
         (SampleFormat::Int, 24) => reader
             .samples::<i32>()
             .map(|s| {
                 s.map(|v| (v as f32 / 8_388_608.0).clamp(-1.0, 1.0))
-                    .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))
+                    .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))
             })
             .collect::<Result<Vec<_>, _>>()?,
         (SampleFormat::Int, 32) => reader
             .samples::<i32>()
             .map(|s| {
                 s.map(|v| (v as f32 / 2_147_483_648.0).clamp(-1.0, 1.0))
-                    .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))
+                    .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))
             })
             .collect::<Result<Vec<_>, _>>()?,
         (SampleFormat::Float, 32) => reader
@@ -180,7 +193,7 @@ pub fn load_wav_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
                         0.0
                     }
                 })
-                .map_err(|err| AudioLoadError::InvalidWav(err.to_string()))
+                .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))
             })
             .collect::<Result<Vec<_>, _>>()?,
         (fmt, bits) => {
@@ -191,6 +204,101 @@ pub fn load_wav_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
     };
 
     AudioClip::from_interleaved(samples, spec.channels, spec.sample_rate)
+}
+
+pub fn load_mp3_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
+    let cursor = Cursor::new(bytes.to_vec());
+    let mss = MediaSourceStream::new(Box::new(cursor), MediaSourceStreamOptions::default());
+
+    let mut hint = Hint::new();
+    hint.with_extension("mp3");
+
+    let mut format = symphonia::default::get_probe()
+        .probe(
+            &hint,
+            mss,
+            FormatOptions::default(),
+            MetadataOptions::default(),
+        )
+        .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))?;
+
+    let track = format
+        .default_track(TrackType::Audio)
+        .ok_or_else(|| AudioLoadError::InvalidAudio("音声トラックが見つかりません".to_string()))?;
+    let track_id = track.id;
+    let audio_params = match &track.codec_params {
+        Some(CodecParameters::Audio(params)) => params.clone(),
+        _ => {
+            return Err(AudioLoadError::InvalidAudio(
+                "音声コーデック情報を取得できませんでした".to_string(),
+            ));
+        }
+    };
+
+    let mut decoder = symphonia::default::get_codecs()
+        .make_audio_decoder(&audio_params, &AudioDecoderOptions::default())
+        .map_err(|err| AudioLoadError::UnsupportedFormat(err.to_string()))?;
+
+    let mut samples: Vec<f32> = Vec::new();
+    let mut detected_channels: Option<u16> = None;
+    let mut detected_rate: Option<u32> = None;
+
+    loop {
+        let packet = match format.next_packet() {
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            Err(SymphoniaError::IoError(err)) if err.kind() == ErrorKind::UnexpectedEof => break,
+            Err(err) => return Err(AudioLoadError::InvalidAudio(err.to_string())),
+        };
+
+        if packet.track_id != track_id {
+            continue;
+        }
+
+        match decoder.decode(&packet) {
+            Ok(decoded) => {
+                let n = decoded.samples_interleaved();
+                if n == 0 {
+                    continue;
+                }
+                let spec = decoded.spec();
+                let ch = u16::try_from(spec.channels().count()).map_err(|_| {
+                    AudioLoadError::UnsupportedFormat("チャンネル数が不正です".to_string())
+                })?;
+                let rate = spec.rate();
+
+                if let (Some(prev_ch), Some(prev_rate)) = (detected_channels, detected_rate) {
+                    if prev_ch != ch || prev_rate != rate {
+                        return Err(AudioLoadError::UnsupportedFormat(
+                            "途中で形式が変わる MP3 には対応していません".to_string(),
+                        ));
+                    }
+                } else {
+                    detected_channels = Some(ch);
+                    detected_rate = Some(rate);
+                }
+
+                let start = samples.len();
+                samples.resize(start + n, 0.0);
+                decoded.copy_to_slice_interleaved::<f32, _>(&mut samples[start..]);
+                for s in &mut samples[start..] {
+                    *s = if s.is_finite() {
+                        s.clamp(-1.0, 1.0)
+                    } else {
+                        0.0
+                    };
+                }
+            }
+            Err(SymphoniaError::DecodeError(_)) => continue,
+            Err(err) => return Err(AudioLoadError::InvalidAudio(err.to_string())),
+        }
+    }
+
+    let (Some(channels), Some(sample_rate)) = (detected_channels, detected_rate) else {
+        return Err(AudioLoadError::EmptyAudio);
+    };
+
+    AudioClip::from_interleaved(samples, channels, sample_rate)
 }
 
 #[derive(Debug, Clone)]
@@ -209,7 +317,7 @@ pub fn resolve_audio_source(custom_path: Option<&Path>) -> ResolvedAudio {
             error_message: None,
             fell_back_to_default: false,
         },
-        Some(path) => match load_wav_from_path(path) {
+        Some(path) => match load_audio_from_path(path) {
             Ok(clip) => ResolvedAudio {
                 clip: Arc::new(clip),
                 active_custom_path: Some(path.to_path_buf()),
@@ -248,7 +356,7 @@ pub fn resolve_switch_sound(setting: &SwitchSoundSetting) -> ResolvedSwitchSound
             error_message: None,
             fell_back_to_default: false,
         },
-        SwitchSoundSetting::Custom(path) => match load_wav_from_path(path) {
+        SwitchSoundSetting::Custom(path) => match load_audio_from_path(path) {
             Ok(clip) => ResolvedSwitchSound {
                 clip: Some(Arc::new(clip)),
                 effective_setting: SwitchSoundSetting::Custom(path.clone()),
@@ -293,6 +401,24 @@ mod tests {
         writer.finalize().expect("finalize wav");
     }
 
+    /// 最小限の有効な MPEG1 Layer III フレーム（44100Hz / モノラル / 128kbps / 417 bytes × 2）を生成する。
+    fn minimal_valid_mp3_bytes(with_id3v2_header: bool) -> Vec<u8> {
+        let mut data = Vec::new();
+        if with_id3v2_header {
+            // 10 バイトの空 ID3v2.3 ヘッダー
+            data.extend_from_slice(b"ID3\x03\x00\x00\x00\x00\x00\x00");
+        }
+        // MPEG1 (11), Layer III (01), no CRC (1) => 0xFF, 0xFB
+        // 128 kbps (1001), 44100 Hz (00), padding=0, private=0 => 0x90
+        // Mono (11), mode_ext=00, copyright=0, original=1, emphasis=00 => 0xC4
+        // Frame size = floor(144 * 128000 / 44100) = 417 bytes
+        for _ in 0..2 {
+            data.extend_from_slice(&[0xFF, 0xFB, 0x90, 0xC4]);
+            data.resize(data.len() + 413, 0x00);
+        }
+        data
+    }
+
     #[test]
     fn bundled_default_wav_loads_successfully() {
         let clip = default_audio_clip();
@@ -307,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn switch_sound_resolution_handles_none_default_and_fallback() {
+    fn switch_sound_resolution_handles_none_default_mp3_and_fallback() {
         let none = resolve_switch_sound(&SwitchSoundSetting::None);
         assert!(none.clip.is_none());
         assert!(!none.fell_back_to_default);
@@ -315,6 +441,14 @@ mod tests {
         let def = resolve_switch_sound(&SwitchSoundSetting::Default);
         assert!(def.clip.is_some());
         assert!(!def.fell_back_to_default);
+
+        let mp3_path = unique_temp_file("valid_switch.mp3");
+        fs::write(&mp3_path, minimal_valid_mp3_bytes(true)).expect("write mp3");
+        let custom_mp3 = resolve_switch_sound(&SwitchSoundSetting::Custom(mp3_path.clone()));
+        assert!(!custom_mp3.fell_back_to_default);
+        assert!(custom_mp3.error_message.is_none());
+        assert!(custom_mp3.clip.is_some());
+        let _ = fs::remove_file(&mp3_path);
 
         let missing_path = unique_temp_file("missing_switch.wav");
         let fallback = resolve_switch_sound(&SwitchSoundSetting::Custom(missing_path));
@@ -345,6 +479,37 @@ mod tests {
     }
 
     #[test]
+    fn valid_custom_mp3_with_and_without_id3_is_loaded() {
+        for (label, with_id3) in [("plain.mp3", false), ("id3.mp3", true)] {
+            let path = unique_temp_file(label);
+            fs::write(&path, minimal_valid_mp3_bytes(with_id3)).expect("write mp3");
+
+            let resolved = resolve_audio_source(Some(&path));
+            assert!(!resolved.fell_back_to_default, "failed for {label}");
+            assert!(resolved.error_message.is_none());
+            assert_eq!(resolved.active_custom_path.as_deref(), Some(path.as_path()));
+            assert_eq!(resolved.clip.channels(), 1);
+            assert_eq!(resolved.clip.sample_rate(), 44_100);
+            assert_eq!(resolved.clip.frame_count(), 1152 * 2);
+
+            let _ = fs::remove_file(&path);
+        }
+    }
+
+    #[test]
+    fn corrupted_mp3_falls_back_to_default_with_error() {
+        let path = unique_temp_file("corrupt.mp3");
+        fs::write(&path, b"not a valid mp3 stream").expect("write");
+
+        let resolved = resolve_audio_source(Some(&path));
+        assert!(resolved.fell_back_to_default);
+        assert!(resolved.active_custom_path.is_none());
+        assert!(resolved.error_message.is_some());
+
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
     fn missing_custom_wav_falls_back_to_default_with_error() {
         let path = unique_temp_file("missing.wav");
         let resolved = resolve_audio_source(Some(&path));
@@ -355,9 +520,9 @@ mod tests {
     }
 
     #[test]
-    fn non_wav_extension_is_rejected_and_falls_back_to_default() {
-        let path = unique_temp_file("audio.mp3");
-        fs::write(&path, b"not a wav").expect("write");
+    fn unsupported_extension_is_rejected_and_falls_back_to_default() {
+        let path = unique_temp_file("audio.ogg");
+        fs::write(&path, b"OggS...").expect("write");
 
         let resolved = resolve_audio_source(Some(&path));
         assert!(resolved.fell_back_to_default);
@@ -366,7 +531,7 @@ mod tests {
             resolved
                 .error_message
                 .as_deref()
-                .is_some_and(|m| m.contains("WAV"))
+                .is_some_and(|m| m.contains("WAV") && m.contains("MP3"))
         );
 
         let _ = fs::remove_file(&path);
@@ -413,7 +578,7 @@ mod tests {
         }
         writer.finalize().expect("finalize");
 
-        let clip = load_wav_from_path(&path).expect("load float wav");
+        let clip = load_audio_from_path(&path).expect("load float wav");
         assert_eq!(clip.frame_count(), 2);
         assert_eq!(clip.stereo_frame(0), (0.25, -0.75));
         assert_eq!(clip.stereo_frame(1), (1.0, 0.0));

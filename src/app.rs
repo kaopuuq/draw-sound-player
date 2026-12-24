@@ -306,8 +306,8 @@ impl DrawSoundApp {
 
     fn pick_custom_draw_wav(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .set_title("描画音源（WAV）を選択")
-            .add_filter("WAV 音声ファイル", &["wav"])
+            .set_title("描画音源（WAV / MP3）を選択")
+            .add_filter("音声ファイル (WAV / MP3)", &["wav", "mp3"])
             .pick_file()
         else {
             return;
@@ -359,8 +359,8 @@ impl DrawSoundApp {
 
     fn pick_custom_switch_wav(&mut self) {
         let Some(path) = rfd::FileDialog::new()
-            .set_title("切替効果音（WAV）を選択")
-            .add_filter("WAV 音声ファイル", &["wav"])
+            .set_title("切替効果音（WAV / MP3）を選択")
+            .add_filter("音声ファイル (WAV / MP3)", &["wav", "mp3"])
             .pick_file()
         else {
             return;
@@ -644,10 +644,10 @@ impl eframe::App for DrawSoundApp {
                         if want_delete {
                             self.remove_active_tool();
                         } else {
-                            // 描画音源（WAV）
+                            // 描画音源（WAV / MP3）
                             ui.label(format!("描画音源: {}", self.current_draw_sound_label()));
                             ui.horizontal(|ui| {
-                                if ui.button("WAVファイルを選ぶ…").clicked() {
+                                if ui.button("WAV / MP3を選ぶ…").clicked() {
                                     self.pick_custom_draw_wav();
                                 }
                                 let has_custom =
@@ -732,7 +732,7 @@ impl eframe::App for DrawSoundApp {
                                 {
                                     self.set_active_switch_sound(SwitchSoundSetting::Default);
                                 }
-                                if ui.button("効果音WAVを選ぶ…").clicked() {
+                                if ui.button("効果音ファイルを選ぶ…").clicked() {
                                     self.pick_custom_switch_wav();
                                 }
                                 if ui
