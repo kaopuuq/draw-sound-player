@@ -1,0 +1,84 @@
+name: release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-release:
+    runs-on: windows-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: テスト実行
+        run: cargo test --locked
+
+      - name: Windows 向けリリースビルド
+        env:
+          RUSTFLAGS: "-C target-feature=+crt-static"
+        run: cargo build --release --locked
+
+      - name: 配布用 ZIP を作成
+        id: package
+        shell: pwsh
+        env:
+          REF_TYPE: ${{ github.ref_type }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          $distDir = "dist"
+          New-Item -ItemType Directory -Force -Path $distDir | Out-Null
+          Copy-Item "target/release/draw-sound-player.exe" -Destination "$distDir/draw-sound-player.exe"
+
+          if ($env:REF_TYPE -eq "tag") {
+            $zipName = "draw-sound-player-$($env:REF_NAME)-windows-x64.zip"
+          } else {
+            $zipName = "draw-sound-player-windows-x64.zip"
+          }
+
+          Compress-Archive -Path "$distDir/draw-sound-player.exe" -DestinationPath $zipName -Force
+          "zip_path=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+
+      - name: アーティファクトをアップロード
+        uses: actions/upload-artifact@v7
+        with:
+          name: draw-sound-player-windows-x64
+          path: ${{ steps.package.outputs.zip_path }}
+          archive: false
+
+      - name: GitHub Release を作成
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          ZIP_PATH: ${{ steps.package.outputs.zip_path }}
+        run: |
+          $notes = @'
+          ## 使い方
+
+          1. 添付の ZIP ファイルをダウンロードし、右クリック → **「すべて展開」** で展開します。
+          2. 中にある `draw-sound-player.exe` をダブルクリックして起動します。
+             - 初回起動時に「Windows によって PC が保護されました」と表示された場合は、**「詳細情報」→「実行」** を押してください。
+          3. 対象のペイントソフトを起動した状態で、本ツールの「アプリ一覧を更新」→ 対象ソフトを選択します。
+          4. 必要に応じて「WAVファイルを選ぶ…」で好みの描画音源（WAV）に差し替えてください。
+
+          ## OBS Studio での取り込み方法
+
+          1. 本ツールを起動した状態で、OBS のソース追加「＋」→ **「アプリケーション音声キャプチャ（ベータ）」** を選びます。
+          2. ウィンドウ一覧から **`Draw Sound Player`** を選択すると、BGM や声と別トラックで音量調整できます。
+          '@
+          Set-Content -Path "release-notes.md" -Value $notes -Encoding utf8
+          gh release create $env:TAG $env:ZIP_PATH --title $env:TAG --notes-file release-notes.md

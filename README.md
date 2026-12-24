@@ -29,6 +29,10 @@ rustup target add x86_64-pc-windows-gnu
 | 検証（フォーマット・型チェック・lint・Windows ターゲット検証・テスト） | `./scripts/check` |
 | アプリの実行（Windows 環境） | `cargo run` |
 
+### 配布用ビルド（GitHub Releases）
+
+`v` で始まるタグ（例: `v0.1.0`）を push すると、`.github/workflows/release.yml` が Windows 向け `.exe` をビルドして ZIP にまとめ、GitHub Releases を自動作成します。GitHub Actions の画面から手動実行（`workflow_dispatch`）してアーティファクトだけ確認することもできます。
+
 エージェントには、次のように頼めます。
 
 | したいこと | 頼み方 |
