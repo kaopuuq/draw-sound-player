@@ -74,6 +74,16 @@ pub enum ShortcutKey {
     Digit7,
     Digit8,
     Digit9,
+    Num0,
+    Num1,
+    Num2,
+    Num3,
+    Num4,
+    Num5,
+    Num6,
+    Num7,
+    Num8,
+    Num9,
     F1,
     F2,
     F3,
@@ -126,6 +136,16 @@ impl ShortcutKey {
         Self::Digit7,
         Self::Digit8,
         Self::Digit9,
+        Self::Num0,
+        Self::Num1,
+        Self::Num2,
+        Self::Num3,
+        Self::Num4,
+        Self::Num5,
+        Self::Num6,
+        Self::Num7,
+        Self::Num8,
+        Self::Num9,
         Self::F1,
         Self::F2,
         Self::F3,
@@ -178,6 +198,16 @@ impl ShortcutKey {
             Self::Digit7 => "7",
             Self::Digit8 => "8",
             Self::Digit9 => "9",
+            Self::Num0 => "Num0",
+            Self::Num1 => "Num1",
+            Self::Num2 => "Num2",
+            Self::Num3 => "Num3",
+            Self::Num4 => "Num4",
+            Self::Num5 => "Num5",
+            Self::Num6 => "Num6",
+            Self::Num7 => "Num7",
+            Self::Num8 => "Num8",
+            Self::Num9 => "Num9",
             Self::F1 => "F1",
             Self::F2 => "F2",
             Self::F3 => "F3",
@@ -231,6 +261,16 @@ impl ShortcutKey {
             Self::Digit7 => 0x37,
             Self::Digit8 => 0x38,
             Self::Digit9 => 0x39,
+            Self::Num0 => 0x60,
+            Self::Num1 => 0x61,
+            Self::Num2 => 0x62,
+            Self::Num3 => 0x63,
+            Self::Num4 => 0x64,
+            Self::Num5 => 0x65,
+            Self::Num6 => 0x66,
+            Self::Num7 => 0x67,
+            Self::Num8 => 0x68,
+            Self::Num9 => 0x69,
             Self::F1 => 0x70,
             Self::F2 => 0x71,
             Self::F3 => 0x72,
@@ -590,6 +630,61 @@ mod tests {
         assert_eq!(
             watcher.detect_triggered(true, false, &tools, 0, &ctrl_p),
             None
+        );
+    }
+
+    #[test]
+    fn numpad_and_top_row_digits_are_distinct() {
+        assert_eq!(ShortcutKey::Digit0.vk_code(), 0x30);
+        assert_eq!(ShortcutKey::Digit9.vk_code(), 0x39);
+        assert_eq!(ShortcutKey::Num0.vk_code(), 0x60);
+        assert_eq!(ShortcutKey::Num1.vk_code(), 0x61);
+        assert_eq!(ShortcutKey::Num9.vk_code(), 0x69);
+
+        let top_1 = Shortcut {
+            modifier: ModifierKey::None,
+            key: ShortcutKey::Digit1,
+        };
+        let num_1 = Shortcut {
+            modifier: ModifierKey::None,
+            key: ShortcutKey::Num1,
+        };
+        let tools = vec![
+            tool("上段1ペン", Some(top_1)),
+            tool("テンキー1水彩", Some(num_1)),
+        ];
+
+        // 上段 1 とテンキー Num1 は別キーなので重複にならない
+        assert!(validate_shortcut_assignment(&tools, 1, Some(num_1)).is_ok());
+
+        let mut watcher = ShortcutWatcher::new();
+
+        // テンキー Num1 を押すとツール 1 へ切り替わる
+        let num1_press = KeyPressSnapshot {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            pressed_keys: vec![ShortcutKey::Num1],
+        };
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 0, &num1_press),
+            Some(1)
+        );
+
+        // 離してから上段 Digit1 を押すとツール 0 へ戻る
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 1, &KeyPressSnapshot::default()),
+            None
+        );
+        let top1_press = KeyPressSnapshot {
+            ctrl: false,
+            alt: false,
+            shift: false,
+            pressed_keys: vec![ShortcutKey::Digit1],
+        };
+        assert_eq!(
+            watcher.detect_triggered(true, false, &tools, 1, &top1_press),
+            Some(0)
         );
     }
 }
