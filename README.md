@@ -12,6 +12,7 @@ Windows 上でお絵描き配信（YouTube / OBS Studio）を行う際、指定�
 - 対象ソフトが最前面かつクライアント領域内でペン接地＋移動中のみ自動ループ再生し、描き始め・描き終わりにフェードを適用（ウィンドウ操作や UI カーソル上での誤再生を防止）
 - 描く速度に応じた音量・再生速度の変化と、カーソル横位置に応じた左右パン（ON/OFF・強さ調整可）
 - 音量調整（0%〜100%）・テスト再生・一時停止・状態とエラー表示を備えた小さな操作ウィンドウ
+- 起動時に新しいバージョンを確認し、ボタン1つで更新して再起動
 
 詳細な要件は [docs/spec.md](docs/spec.md)、技術スタックと構成は [docs/design.md](docs/design.md) を参照してください。
 
@@ -34,6 +35,8 @@ rustup target add x86_64-pc-windows-gnu
 ### 配布用ビルド（GitHub Releases）
 
 `v` で始まるタグ（例: `v0.1.0`）を push すると、`.github/workflows/release.yml` が Windows 向け `.exe` をビルドして ZIP にまとめ、GitHub Releases を自動作成します。GitHub Actions の画面から手動実行（`workflow_dispatch`）してアーティファクトだけ確認することもできます。
+
+タグは必ず`v1.2.3`の形にします。タグ名がアプリのバージョンとして`.exe`に埋め込まれ、起動時の更新確認で最新リリースとの比較に使われるためです。`Cargo.toml`の`version`は使いません。
 
 エージェントには、次のように頼めます。
 
