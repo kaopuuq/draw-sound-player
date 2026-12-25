@@ -4,6 +4,7 @@ pub mod config;
 pub mod detector;
 pub mod platform;
 pub mod tools;
+pub mod update;
 
 #[cfg(windows)]
 pub mod app;
@@ -11,6 +12,8 @@ pub mod app;
 pub mod audio_output;
 #[cfg(windows)]
 pub mod win_monitor;
+#[cfg(windows)]
+pub mod win_update;
 
 pub fn app_name() -> &'static str {
     "draw-sound-player"

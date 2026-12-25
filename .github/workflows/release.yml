@@ -17,6 +17,8 @@ jobs:
     env:
       RUSTFLAGS: "-C target-feature=+crt-static"
       CARGO_INCREMENTAL: "0"
+      # アプリが自分のバージョンとして使う値。タグ以外からのビルドでは空にして、更新の確認をさせない。
+      DRAW_SOUND_PLAYER_VERSION: ${{ github.ref_type == 'tag' && github.ref_name || '' }}
     steps:
       - uses: actions/checkout@v7
         with:

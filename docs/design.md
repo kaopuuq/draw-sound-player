@@ -24,9 +24,11 @@ Windows 専用の軽量デスクトップツールとして Rust (Edition 2024) 
   - `src/audio_data.rs`: 同梱標準描画音源（`assets/default_draw.wav`）および同梱標準切替効果音（`assets/default_switch.wav`）の埋め込みと、外部 WAV（自前 RIFF/WAVE パーサー）・MP3（`symphonia`、ID3v1/v2 タグ対応）ファイルのデコード。拡張子・ヘッダー・サンプル数・対応形式を検証し、失敗時はエラーメッセージ付きで標準音源／標準効果音へフォールバックする。
   - `src/audio_engine.rs`: `LoopPlayer` によるサンプル単位のシームレスループ再生、線形補間リサンプリング、描き始めフェードイン（20ms）・描き終わりフェードアウト（80ms）、速度連動の音量・再生速度変化、バランス方式の左右パン、および最大 4 音同時再生のワンショット効果音ミキシング。
   - `src/detector.rs`: `DrawingDetector` による状態遷移（対象未選択／一時停止中／対象ソフト待機中／待機中／再生中／テスト再生中）、ストローク開始位置の妥当性判定（クライアント領域・移動／メニュー除外・UI カーソル除外）、開始移動距離しきい値（8px）、100ms 無動作猶予、描く速度の平滑化と左右パン値の算出。
+  - `src/update.rs`: 更新に使うバージョンの比較、配布用ZIPからの`.exe`の取り出し（CRC検証つき）、実行中の`.exe`の置き換えと後始末。
   - `src/platform.rs`: 起動中アプリ一覧の正規化（本ツール自身の除外、大文字小文字を無視した実行ファイル単位の重複排除、ソート）。
 - **Windows 専用層（`#[cfg(windows)]`）**
   - `src/win_monitor.rs`: `windows` クレートで `EnumWindows`、`GetForegroundWindow`、`GetClientRect`、`ClientToScreen`、`GetGUIThreadInfo`、`GetCursorInfo`、`GetAsyncKeyState`、`GetCursorPos`、`GetOpenFileNameW` を呼び出し、起動中アプリ一覧の取得、入力状態のポーリング、登録済みショートカットキーの押下状態取得、音源ファイル選択ダイアログの表示を行う。
+  - `src/win_update.rs`: WinHTTPによる最新リリースの確認とZIPのダウンロード。確認と更新はそれぞれ専用のスレッドで行い、結果をチャネルでGUIへ渡す。最小化中は`App::ui`が呼ばれないため、GUIは`App::logic`で結果を受け取る。
   - `src/audio_output.rs`: `cpal`（WASAPI）でデフォルト出力デバイスへ出力ストリームを開き、`LoopPlayer` を駆動する `AudioHandle`。
   - `src/app.rs`: `eframe`（`egui`）の操作ウィンドウ（明るいソーダミント基調のライトテーマ、ホバーアニメーションおよびタブ切替トランジションを備えた「メイン」「ツール設定」「詳細設定」の 3 タブ構成）、アプリアイコン（`assets/icon.png`）のウィンドウ・タスクバー設定、Windows 標準日本語フォントの読み込み、10ms 周期のバックグラウンド監視スレッドの管理。
   - `src/main.rs`: リリースビルド時のコンソール非表示（`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`）と起動エントリポイント。
@@ -72,3 +74,17 @@ Windows 専用の軽量デスクトップツールとして Rust (Edition 2024) 
 ### ショートカット設定のキー入力に Win32 `GetAsyncKeyState` を使う
 
 GUI フレームワークの標準キーイベントでは上段数字（`0`〜`9`）や記号キーとテンキー（`Num0`〜`Num9`・`Num/`・`Num*`・`Num-`・`Num+`・`Num.`）を区別できない場合がある。そのため設定時のキー入力キャプチャでも監視時と同じ Win32 仮想キーコード判定（`poll_shortcut_keys`）を使い、本ツールにフォーカスがある間だけ 16ms 周期で押下を受け付ける。
+
+### GitHub Releasesの公開URLだけで更新を確認する
+
+起動時に`https://github.com/kaopuuq/draw-sound-player/releases/latest`へアクセスし、転送先（`…/releases/tag/v1.2.3`）のURLからバージョンを読み取る。GitHubのREST APIは未認証だと1つのIPアドレスにつき1時間60回までで、IPアドレスを他人と共有する回線では自分が使っていなくても上限に達するため使わない。
+
+ダウンロードするZIPのURLは、バージョンと`.github/workflows/release.yml`のファイル名の付け方から組み立てる。ファイル名を変えるときは`src/update.rs`の`zip_url`も合わせて変える。
+
+比較に使う今のバージョンは、リリース用ワークフローがタグ名を環境変数`DRAW_SOUND_PLAYER_VERSION`で渡し、ビルド時に埋め込む。リリースのたびに`Cargo.toml`を書き換えなくて済むようにするため。この値がない手元のビルドでは、更新を確認しない。
+
+### 実行中の`.exe`は名前を変えてから置き換える
+
+Windowsでは実行中の`.exe`を上書きも削除もできないが、名前は変えられる。そこで、新しい`.exe`を同じフォルダに`.new`として書き、今の`.exe`を`.old`に変えてから、`.new`を元の名前にする。途中で失敗したら元の名前に戻す。パスが変わらないため、利用者が作ったショートカットはそのまま使える。`.old`は起動時に消す。更新直後の再起動で古いアプリがまだ終了しきっていなければ、その次の起動で消える。
+
+通信にはWinHTTP、ZIPの展開には`egui`がすでに使っている`flate2`を使い、配布する`.exe`のサイズと依存クレートを増やさない。

@@ -11,13 +11,17 @@ use crate::tools::{
     CaptureStepResult, DEFAULT_TOOL_NAME, Modifiers, Shortcut, ShortcutCapture, ShortcutKey,
     ShortcutWatcher, SwitchSoundSetting, ToolPreset, delete_tool, validate_shortcut_assignment,
 };
+use crate::update::Version;
 use crate::win_monitor::{
     WindowMonitor, is_escape_down, list_running_apps, pick_audio_file, poll_shortcut_keys,
 };
+use crate::win_update::{start_check, start_install};
 use eframe::egui;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -109,6 +113,13 @@ struct LoadedTool {
     switch_clip: Option<Arc<AudioClip>>,
 }
 
+enum UpdateState {
+    None,
+    Checking(Receiver<Option<Version>>),
+    Available(Version),
+    Installing(Version, Receiver<Result<PathBuf, String>>),
+}
+
 struct SharedMonitorState {
     target_exe: Option<String>,
     paused: bool,
@@ -174,6 +185,7 @@ struct DrawSoundApp {
     monitor_thread: Option<JoinHandle<()>>,
     error_message: Option<String>,
     audio_error_message: Option<String>,
+    update: UpdateState,
 }
 
 impl DrawSoundApp {
@@ -284,6 +296,7 @@ impl DrawSoundApp {
             monitor_thread: Some(monitor_thread),
             error_message,
             audio_error_message,
+            update: UpdateState::Checking(start_check()),
         }
     }
 
@@ -569,6 +582,77 @@ impl DrawSoundApp {
         }
         if !enabled && let Some(audio) = &self.audio {
             audio.set_playing(false);
+        }
+    }
+
+    fn poll_update(&mut self, ctx: &egui::Context) {
+        match &self.update {
+            UpdateState::Checking(rx) => {
+                if let Ok(newer) = rx.try_recv() {
+                    self.update = newer.map_or(UpdateState::None, UpdateState::Available);
+                }
+            }
+            UpdateState::Installing(version, rx) => match rx.try_recv() {
+                Ok(Ok(exe)) => {
+                    self.update = UpdateState::None;
+                    match Command::new(exe).spawn() {
+                        Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(err) => {
+                            self.error_message = Some(format!(
+                                "更新しましたが、再起動に失敗しました。アプリを開き直してください ({err})"
+                            ));
+                        }
+                    }
+                }
+                Ok(Err(err)) => {
+                    self.update = UpdateState::Available(*version);
+                    self.error_message = Some(err);
+                }
+                Err(_) => {}
+            },
+            UpdateState::None | UpdateState::Available(_) => {}
+        }
+    }
+
+    fn ui_update(&mut self, ui: &mut egui::Ui) {
+        let (message, can_install) = match &self.update {
+            UpdateState::Available(version) => {
+                (format!("新しいバージョンがあります（{version}）"), true)
+            }
+            UpdateState::Installing(version, _) => (format!("{version}に更新しています…"), false),
+            UpdateState::None | UpdateState::Checking(_) => return,
+        };
+
+        let mut clicked = false;
+        egui::Frame::new()
+            .fill(COLOR_ACCENT_SOFT)
+            .stroke(egui::Stroke::new(1.0, COLOR_ACCENT_BORDER))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::symmetric(12, 7))
+            .show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal(|ui| {
+                    ui.set_min_height(27.0);
+                    ui.label(
+                        egui::RichText::new(message)
+                            .size(12.5)
+                            .color(COLOR_ACCENT_TEXT),
+                    );
+                    if can_install {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            clicked =
+                                standard_action_button(ui, "install_update_btn", "更新して再起動")
+                                    .clicked();
+                        });
+                    }
+                });
+            });
+        ui.add_space(8.0);
+
+        if clicked && let UpdateState::Available(version) = self.update {
+            let done = start_install(version, ui.ctx().clone());
+            self.update = UpdateState::Installing(version, done);
+            self.error_message = None;
         }
     }
 
@@ -1442,6 +1526,11 @@ impl Drop for DrawSoundApp {
 }
 
 impl eframe::App for DrawSoundApp {
+    // 最小化中はuiが呼ばれないため、更新の結果はここで受け取る。
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.poll_update(ctx);
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let window_focused = ui.ctx().input(|i| i.focused);
         self.poll_shortcut_capture(window_focused);
@@ -1524,6 +1613,7 @@ impl eframe::App for DrawSoundApp {
                     .inner_margin(egui::Margin::symmetric(14, 12)),
             )
             .show(ui, |ui| {
+                self.ui_update(ui);
                 if self.ui_errors(ui) {
                     ui.add_space(8.0);
                 }
