@@ -4,8 +4,6 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
-directories = "6.0.0"
-hound = "3.5.1"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "id3v1", "id3v2"] }
@@ -17,11 +15,11 @@ eframe = { version = "0.38.1", default-features = false, features = [
     "default_fonts",
     "wgpu",
 ] }
-rfd = { version = "0.18.0", default-features = false }
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
     "Win32_System_Threading",
+    "Win32_UI_Controls_Dialogs",
     "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }

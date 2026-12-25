@@ -127,8 +127,30 @@ pub struct ConfigLoadResult {
 }
 
 pub fn default_config_path() -> Option<PathBuf> {
-    directories::ProjectDirs::from("", "", "draw-sound-player")
-        .map(|dirs| dirs.config_dir().join("config.json"))
+    #[cfg(windows)]
+    {
+        std::env::var_os("APPDATA")
+            .filter(|v| !v.is_empty())
+            .map(|appdata| {
+                PathBuf::from(appdata)
+                    .join("draw-sound-player")
+                    .join("config")
+                    .join("config.json")
+            })
+    }
+
+    #[cfg(not(windows))]
+    {
+        let base = std::env::var_os("XDG_CONFIG_HOME")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from)
+            .or_else(|| {
+                std::env::var_os("HOME")
+                    .filter(|v| !v.is_empty())
+                    .map(|home| PathBuf::from(home).join(".config"))
+            })?;
+        Some(base.join("draw-sound-player").join("config.json"))
+    }
 }
 
 pub fn load_config(path: &Path) -> ConfigLoadResult {

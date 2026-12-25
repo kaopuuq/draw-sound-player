@@ -11,7 +11,9 @@ use crate::tools::{
     CaptureStepResult, DEFAULT_TOOL_NAME, Modifiers, Shortcut, ShortcutCapture, ShortcutKey,
     ShortcutWatcher, SwitchSoundSetting, ToolPreset, delete_tool, validate_shortcut_assignment,
 };
-use crate::win_monitor::{WindowMonitor, is_escape_down, list_running_apps, poll_shortcut_keys};
+use crate::win_monitor::{
+    WindowMonitor, is_escape_down, list_running_apps, pick_audio_file, poll_shortcut_keys,
+};
 use eframe::egui;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -473,11 +475,7 @@ impl DrawSoundApp {
 
     fn pick_custom_draw_wav(&mut self) {
         self.stop_shortcut_capture();
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("描画音源（WAV / MP3）を選択")
-            .add_filter("音声ファイル (WAV / MP3)", &["wav", "mp3"])
-            .pick_file()
-        else {
+        let Some(path) = pick_audio_file("描画音源（WAV / MP3）を選択") else {
             return;
         };
 
@@ -529,11 +527,7 @@ impl DrawSoundApp {
 
     fn pick_custom_switch_wav(&mut self) {
         self.stop_shortcut_capture();
-        let Some(path) = rfd::FileDialog::new()
-            .set_title("切替効果音（WAV / MP3）を選択")
-            .add_filter("音声ファイル (WAV / MP3)", &["wav", "mp3"])
-            .pick_file()
-        else {
+        let Some(path) = pick_audio_file("切替効果音（WAV / MP3）を選択") else {
             return;
         };
         self.set_active_switch_sound(SwitchSoundSetting::Custom(path));

@@ -423,3 +423,47 @@ fn read_cursor_pos() -> (i32, i32) {
         (0, 0)
     }
 }
+
+pub fn pick_audio_file(title: &str) -> Option<std::path::PathBuf> {
+    use std::ffi::OsString;
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::UI::Controls::Dialogs::{
+        GetOpenFileNameW, OFN_FILEMUSTEXIST, OFN_NOCHANGEDIR, OFN_PATHMUSTEXIST, OPENFILENAMEW,
+    };
+    use windows::core::PCWSTR;
+
+    let filter: Vec<u16> = "音声ファイル (WAV / MP3)\0*.wav;*.mp3\0\0"
+        .encode_utf16()
+        .collect();
+    let title_wide: Vec<u16> = title.encode_utf16().chain(std::iter::once(0)).collect();
+    let mut file_buf = vec![0u16; 32_768];
+
+    let mut ofn = OPENFILENAMEW {
+        lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        lpstrFilter: PCWSTR(filter.as_ptr()),
+        nFilterIndex: 1,
+        lpstrFile: PWSTR(file_buf.as_mut_ptr()),
+        nMaxFile: file_buf.len() as u32,
+        lpstrTitle: PCWSTR(title_wide.as_ptr()),
+        Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR,
+        ..Default::default()
+    };
+
+    // SAFETY: filter / title_wide / file_buf は GetOpenFileNameW 実行中ずっと有効であり、
+    // すべて NUL 終端（filter は二重 NUL 終端）されている。
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) }.as_bool();
+    if !ok {
+        return None;
+    }
+
+    let len = file_buf
+        .iter()
+        .position(|&c| c == 0)
+        .unwrap_or(file_buf.len());
+    if len == 0 {
+        return None;
+    }
+    Some(std::path::PathBuf::from(OsString::from_wide(
+        &file_buf[..len],
+    )))
+}

@@ -21,12 +21,12 @@ Windows 専用の軽量デスクトップツールとして Rust (Edition 2024) 
 - **OS 非依存コア層**
   - `src/tools.rs`: ツールプリセット（`ToolPreset`）、修飾キー＋キーのショートカット定義（`Shortcut`、テンキー `Num0`〜`Num9`・`Num/`・`Num*`・`Num-`・`Num+`・`Num.` を含む）、重複登録検証、ツール削除ルール、キー入力設定用の状態マシン（`ShortcutCapture`）、および立ち上がりエッジ＋修飾キー厳密一致によるショートカット検出（`ShortcutWatcher`）。
   - `src/config.rs`: `AppConfig`（対象アプリ・音量・UI カーソル除外・速度連動／左右パン設定・ツール一覧と選択中ツール）の保存・読み込み・値サニタイズ。設定ファイル未作成や JSON 破損時は初期設定へフォールバックし、旧設定の単一 WAV パスがあれば初期ツールへ引き継ぐ。一時停止状態とテスト再生状態は保存しない。
-  - `src/audio_data.rs`: 同梱標準描画音源（`assets/default_draw.wav`）および同梱標準切替効果音（`assets/default_switch.wav`）の埋め込みと、外部 WAV（`hound`）・MP3（`symphonia`、ID3v1/v2 タグ対応）ファイルのデコード。拡張子・ヘッダー・サンプル数・対応形式を検証し、失敗時はエラーメッセージ付きで標準音源／標準効果音へフォールバックする。
+  - `src/audio_data.rs`: 同梱標準描画音源（`assets/default_draw.wav`）および同梱標準切替効果音（`assets/default_switch.wav`）の埋め込みと、外部 WAV（自前 RIFF/WAVE パーサー）・MP3（`symphonia`、ID3v1/v2 タグ対応）ファイルのデコード。拡張子・ヘッダー・サンプル数・対応形式を検証し、失敗時はエラーメッセージ付きで標準音源／標準効果音へフォールバックする。
   - `src/audio_engine.rs`: `LoopPlayer` によるサンプル単位のシームレスループ再生、線形補間リサンプリング、描き始めフェードイン（20ms）・描き終わりフェードアウト（80ms）、速度連動の音量・再生速度変化、バランス方式の左右パン、および最大 4 音同時再生のワンショット効果音ミキシング。
   - `src/detector.rs`: `DrawingDetector` による状態遷移（対象未選択／一時停止中／対象ソフト待機中／待機中／再生中／テスト再生中）、ストローク開始位置の妥当性判定（クライアント領域・移動／メニュー除外・UI カーソル除外）、開始移動距離しきい値（8px）、100ms 無動作猶予、描く速度の平滑化と左右パン値の算出。
   - `src/platform.rs`: 起動中アプリ一覧の正規化（本ツール自身の除外、大文字小文字を無視した実行ファイル単位の重複排除、ソート）。
 - **Windows 専用層（`#[cfg(windows)]`）**
-  - `src/win_monitor.rs`: `windows` クレートで `EnumWindows`、`GetForegroundWindow`、`GetClientRect`、`ClientToScreen`、`GetGUIThreadInfo`、`GetCursorInfo`、`GetAsyncKeyState`、`GetCursorPos` を呼び出し、起動中アプリ一覧の取得、入力状態のポーリング、登録済みショートカットキーの押下状態取得を行う。
+  - `src/win_monitor.rs`: `windows` クレートで `EnumWindows`、`GetForegroundWindow`、`GetClientRect`、`ClientToScreen`、`GetGUIThreadInfo`、`GetCursorInfo`、`GetAsyncKeyState`、`GetCursorPos`、`GetOpenFileNameW` を呼び出し、起動中アプリ一覧の取得、入力状態のポーリング、登録済みショートカットキーの押下状態取得、音源ファイル選択ダイアログの表示を行う。
   - `src/audio_output.rs`: `cpal`（WASAPI）でデフォルト出力デバイスへ出力ストリームを開き、`LoopPlayer` を駆動する `AudioHandle`。
   - `src/app.rs`: `eframe`（`egui`）の操作ウィンドウ（明るいソーダミント基調のライトテーマ、ホバーアニメーションおよびタブ切替トランジションを備えた「メイン」「ツール設定」「詳細設定」の 3 タブ構成）、アプリアイコン（`assets/icon.png`）のウィンドウ・タスクバー設定、Windows 標準日本語フォントの読み込み、10ms 周期のバックグラウンド監視スレッドの管理。
   - `src/main.rs`: リリースビルド時のコンソール非表示（`#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]`）と起動エントリポイント。
@@ -40,7 +40,7 @@ Windows 専用の軽量デスクトップツールとして Rust (Edition 2024) 
 - **GUI: `eframe` (`egui`)**
   - 小さな操作ウィンドウをネイティブウィンドウとして軽量に描画でき、OBS の「アプリケーション音声キャプチャ」の対象ウィンドウとしても認識されやすいため。
   - Electron や WebView ベースのフレームワークは小さな操作ウィンドウ 1 枚の用途に対して重く、二重構成になるため採らない。
-- **音声再生・デコード: `cpal` + `hound` + `symphonia`**
+- **音声再生・デコード: `cpal` + `symphonia` + 自前 WAV パーサー**
   - WAV / MP3 データを純 Rust でメモリ上の PCM サンプルへ展開してサンプル単位に処理でき、フェードによるプチノイズ防止、速度連動の音量・再生速度変化、左右パン、切替効果音の同時ミキシングを低遅延で実現できるため。
   - Windows 標準の WASAPI を通じて本ツール自身のプロセスから音声を出力するため、OBS で他アプリの音声と分離して取り込める。
 - **Windows OS 連携: `windows` クレート**

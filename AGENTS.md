@@ -6,7 +6,7 @@
 
 Windows 上でお絵描き配信（YouTube / OBS Studio）を行うエンジニアではない利用者向けに、指定したペイントソフトでペンを動かしている間だけ描画ループ音源を自動再生し、OBS の「アプリケーション音声キャプチャ」で別トラックとして取り込める軽量デスクトップツール。
 
-技術スタック: Rust (Edition 2024) / GUI: `eframe` (`egui`) / 音声: `cpal` + `hound` + `symphonia` / Windows API: `windows` クレート
+技術スタック: Rust (Edition 2024) / GUI: `eframe` (`egui`) / 音声: `cpal` + `symphonia` / Windows API: `windows` クレート
 
 ## コマンド
 

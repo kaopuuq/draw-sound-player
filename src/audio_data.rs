@@ -1,5 +1,4 @@
 use crate::tools::SwitchSoundSetting;
-use hound::{SampleFormat, WavReader};
 use std::fmt;
 use std::fs;
 use std::io::{Cursor, ErrorKind};
@@ -143,67 +142,181 @@ pub fn load_audio_from_path(path: &Path) -> Result<AudioClip, AudioLoadError> {
     }
 }
 
-pub fn load_wav_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
-    let mut reader = WavReader::new(Cursor::new(bytes))
-        .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))?;
-    let spec = reader.spec();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WavSampleFormat {
+    Int,
+    Float,
+}
 
-    if spec.channels == 0 || spec.sample_rate == 0 {
+struct WavFmt {
+    sample_format: WavSampleFormat,
+    channels: u16,
+    sample_rate: u32,
+    bits_per_sample: u16,
+}
+
+const WAVE_FORMAT_PCM: u16 = 1;
+const WAVE_FORMAT_IEEE_FLOAT: u16 = 3;
+const WAVE_FORMAT_EXTENSIBLE: u16 = 0xFFFE;
+const KSDATAFORMAT_SUBTYPE_TAIL: [u8; 14] = [
+    0x00, 0x00, 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71,
+];
+
+fn parse_wav_fmt(chunk: &[u8]) -> Result<WavFmt, AudioLoadError> {
+    if chunk.len() < 16 {
+        return Err(AudioLoadError::InvalidAudio(
+            "WAV の fmt チャンクが不正です".to_string(),
+        ));
+    }
+    let format_tag = u16::from_le_bytes([chunk[0], chunk[1]]);
+    let channels = u16::from_le_bytes([chunk[2], chunk[3]]);
+    let sample_rate = u32::from_le_bytes([chunk[4], chunk[5], chunk[6], chunk[7]]);
+    let bits_per_sample = u16::from_le_bytes([chunk[14], chunk[15]]);
+
+    let effective_tag = if format_tag == WAVE_FORMAT_EXTENSIBLE {
+        if chunk.len() < 40 || chunk[26..40] != KSDATAFORMAT_SUBTYPE_TAIL {
+            return Err(AudioLoadError::UnsupportedFormat(
+                "未対応の拡張 WAV 形式です".to_string(),
+            ));
+        }
+        u16::from_le_bytes([chunk[24], chunk[25]])
+    } else {
+        format_tag
+    };
+
+    let sample_format = match effective_tag {
+        WAVE_FORMAT_PCM => WavSampleFormat::Int,
+        WAVE_FORMAT_IEEE_FLOAT => WavSampleFormat::Float,
+        other => {
+            return Err(AudioLoadError::UnsupportedFormat(format!(
+                "format tag {other:#06x} / {bits_per_sample}bit"
+            )));
+        }
+    };
+
+    Ok(WavFmt {
+        sample_format,
+        channels,
+        sample_rate,
+        bits_per_sample,
+    })
+}
+
+pub fn load_wav_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
+    if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
+        return Err(AudioLoadError::InvalidAudio(
+            "有効な RIFF/WAVE ヘッダーではありません".to_string(),
+        ));
+    }
+
+    let mut offset = 12;
+    let mut fmt: Option<WavFmt> = None;
+    let mut data: Option<&[u8]> = None;
+
+    while offset + 8 <= bytes.len() {
+        let chunk_id = &bytes[offset..offset + 4];
+        let chunk_size = u32::from_le_bytes([
+            bytes[offset + 4],
+            bytes[offset + 5],
+            bytes[offset + 6],
+            bytes[offset + 7],
+        ]) as usize;
+        offset += 8;
+
+        let Some(chunk_end) = offset.checked_add(chunk_size) else {
+            return Err(AudioLoadError::InvalidAudio(
+                "WAV チャンクサイズが不正です".to_string(),
+            ));
+        };
+        if chunk_end > bytes.len() {
+            return Err(AudioLoadError::InvalidAudio(
+                "WAV データが途中で途切れています".to_string(),
+            ));
+        }
+        let chunk_body = &bytes[offset..chunk_end];
+
+        match chunk_id {
+            b"fmt " => fmt = Some(parse_wav_fmt(chunk_body)?),
+            b"data" => {
+                data = Some(chunk_body);
+                if fmt.is_some() {
+                    break;
+                }
+            }
+            _ => {}
+        }
+
+        // RIFF チャンクは 2 バイト境界にパディングされる
+        offset = chunk_end.saturating_add(chunk_size & 1);
+    }
+
+    let fmt = fmt.ok_or_else(|| {
+        AudioLoadError::InvalidAudio("WAV に fmt チャンクが見つかりません".to_string())
+    })?;
+    let data = data.ok_or_else(|| {
+        AudioLoadError::InvalidAudio("WAV に data チャンクが見つかりません".to_string())
+    })?;
+
+    if fmt.channels == 0 || fmt.sample_rate == 0 {
         return Err(AudioLoadError::InvalidAudio(
             "チャンネル数またはサンプルレートが不正です".to_string(),
         ));
     }
 
-    let samples: Vec<f32> = match (spec.sample_format, spec.bits_per_sample) {
-        (SampleFormat::Int, 8) => reader
-            .samples::<i8>()
-            .map(|s| {
-                s.map(|v| (f32::from(v) / 128.0).clamp(-1.0, 1.0))
-                    .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))
+    let samples: Vec<f32> = match (fmt.sample_format, fmt.bits_per_sample) {
+        (WavSampleFormat::Int, 8) => data
+            .iter()
+            .map(|&v| ((f32::from(v) - 128.0) / 128.0).clamp(-1.0, 1.0))
+            .collect(),
+        (WavSampleFormat::Int, 16) => data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|&b| {
+                let v = i16::from_le_bytes(b);
+                (f32::from(v) / 32_768.0).clamp(-1.0, 1.0)
             })
-            .collect::<Result<Vec<_>, _>>()?,
-        (SampleFormat::Int, 16) => reader
-            .samples::<i16>()
-            .map(|s| {
-                s.map(|v| (f32::from(v) / 32_768.0).clamp(-1.0, 1.0))
-                    .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))
+            .collect(),
+        (WavSampleFormat::Int, 24) => data
+            .as_chunks::<3>()
+            .0
+            .iter()
+            .map(|&b| {
+                let sign = if b[2] & 0x80 != 0 { 0xFF } else { 0x00 };
+                let v = i32::from_le_bytes([b[0], b[1], b[2], sign]);
+                (v as f32 / 8_388_608.0).clamp(-1.0, 1.0)
             })
-            .collect::<Result<Vec<_>, _>>()?,
-        (SampleFormat::Int, 24) => reader
-            .samples::<i32>()
-            .map(|s| {
-                s.map(|v| (v as f32 / 8_388_608.0).clamp(-1.0, 1.0))
-                    .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))
+            .collect(),
+        (WavSampleFormat::Int, 32) => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| {
+                let v = i32::from_le_bytes(b);
+                (v as f32 / 2_147_483_648.0).clamp(-1.0, 1.0)
             })
-            .collect::<Result<Vec<_>, _>>()?,
-        (SampleFormat::Int, 32) => reader
-            .samples::<i32>()
-            .map(|s| {
-                s.map(|v| (v as f32 / 2_147_483_648.0).clamp(-1.0, 1.0))
-                    .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))
+            .collect(),
+        (WavSampleFormat::Float, 32) => data
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&b| {
+                let v = f32::from_le_bytes(b);
+                if v.is_finite() {
+                    v.clamp(-1.0, 1.0)
+                } else {
+                    0.0
+                }
             })
-            .collect::<Result<Vec<_>, _>>()?,
-        (SampleFormat::Float, 32) => reader
-            .samples::<f32>()
-            .map(|s| {
-                s.map(|v| {
-                    if v.is_finite() {
-                        v.clamp(-1.0, 1.0)
-                    } else {
-                        0.0
-                    }
-                })
-                .map_err(|err| AudioLoadError::InvalidAudio(err.to_string()))
-            })
-            .collect::<Result<Vec<_>, _>>()?,
-        (fmt, bits) => {
+            .collect(),
+        (sample_fmt, bits) => {
             return Err(AudioLoadError::UnsupportedFormat(format!(
-                "{fmt:?} / {bits}bit"
+                "{sample_fmt:?} / {bits}bit"
             )));
         }
     };
 
-    AudioClip::from_interleaved(samples, spec.channels, spec.sample_rate)
+    AudioClip::from_interleaved(samples, fmt.channels, fmt.sample_rate)
 }
 
 pub fn load_mp3_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
@@ -376,7 +489,6 @@ pub fn resolve_switch_sound(setting: &SwitchSoundSetting) -> ResolvedSwitchSound
 #[cfg(test)]
 mod tests {
     use super::*;
-    use hound::{WavSpec, WavWriter};
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_file(name: &str) -> PathBuf {
@@ -387,18 +499,43 @@ mod tests {
         std::env::temp_dir().join(format!("draw-sound-player-{nanos}-{name}"))
     }
 
+    fn write_test_wav(
+        path: &Path,
+        format_tag: u16,
+        channels: u16,
+        sample_rate: u32,
+        bits_per_sample: u16,
+        data: &[u8],
+    ) {
+        let block_align = channels * (bits_per_sample / 8);
+        let byte_rate = sample_rate * u32::from(block_align);
+        let data_size = u32::try_from(data.len()).expect("data size fits u32");
+        let riff_size = 36 + data_size;
+
+        let mut buf = Vec::with_capacity(44 + data.len());
+        buf.extend_from_slice(b"RIFF");
+        buf.extend_from_slice(&riff_size.to_le_bytes());
+        buf.extend_from_slice(b"WAVE");
+        buf.extend_from_slice(b"fmt ");
+        buf.extend_from_slice(&16_u32.to_le_bytes());
+        buf.extend_from_slice(&format_tag.to_le_bytes());
+        buf.extend_from_slice(&channels.to_le_bytes());
+        buf.extend_from_slice(&sample_rate.to_le_bytes());
+        buf.extend_from_slice(&byte_rate.to_le_bytes());
+        buf.extend_from_slice(&block_align.to_le_bytes());
+        buf.extend_from_slice(&bits_per_sample.to_le_bytes());
+        buf.extend_from_slice(b"data");
+        buf.extend_from_slice(&data_size.to_le_bytes());
+        buf.extend_from_slice(data);
+        fs::write(path, buf).expect("write test wav");
+    }
+
     fn write_test_wav_i16(path: &Path, channels: u16, sample_rate: u32, samples: &[i16]) {
-        let spec = WavSpec {
-            channels,
-            sample_rate,
-            bits_per_sample: 16,
-            sample_format: SampleFormat::Int,
-        };
-        let mut writer = WavWriter::create(path, spec).expect("create wav");
+        let mut data = Vec::with_capacity(samples.len() * 2);
         for &s in samples {
-            writer.write_sample(s).expect("write sample");
+            data.extend_from_slice(&s.to_le_bytes());
         }
-        writer.finalize().expect("finalize wav");
+        write_test_wav(path, WAVE_FORMAT_PCM, channels, sample_rate, 16, &data);
     }
 
     /// 最小限の有効な MPEG1 Layer III フレーム（44100Hz / モノラル / 128kbps / 417 bytes × 2）を生成する。
@@ -566,17 +703,11 @@ mod tests {
     #[test]
     fn float32_stereo_wav_is_decoded_and_clamped() {
         let path = unique_temp_file("float32.wav");
-        let spec = WavSpec {
-            channels: 2,
-            sample_rate: 44_100,
-            bits_per_sample: 32,
-            sample_format: SampleFormat::Float,
-        };
-        let mut writer = WavWriter::create(&path, spec).expect("create float wav");
+        let mut data = Vec::new();
         for s in [0.25_f32, -0.75_f32, 1.5_f32, f32::NAN] {
-            writer.write_sample(s).expect("write float");
+            data.extend_from_slice(&s.to_le_bytes());
         }
-        writer.finalize().expect("finalize");
+        write_test_wav(&path, WAVE_FORMAT_IEEE_FLOAT, 2, 44_100, 32, &data);
 
         let clip = load_audio_from_path(&path).expect("load float wav");
         assert_eq!(clip.frame_count(), 2);
