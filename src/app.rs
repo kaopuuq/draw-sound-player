@@ -830,11 +830,17 @@ impl DrawSoundApp {
         // カード1: 対象のペイントソフト（R3）
         section_card(ui, |ui| {
             ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
                 ui.label(
                     egui::RichText::new("対象のペイントソフト")
                         .strong()
                         .size(13.5)
                         .color(COLOR_TEXT_PRIMARY),
+                );
+                help_tooltip_icon(
+                    ui,
+                    "target_app_help",
+                    "配信で使うペイントソフトを起動してリストから選びます。\n対象ソフトが最前面になると自動で反応します。",
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if self.config.target_exe.is_some()
@@ -889,24 +895,6 @@ impl DrawSoundApp {
 
             if let Some((exe, name)) = newly_selected {
                 self.select_target(exe, name);
-            }
-
-            if status == AppStatus::NoTargetSelected {
-                ui.label(
-                    egui::RichText::new(
-                        "配信で使うペイントソフトを起動して、上のリストから選んでください。",
-                    )
-                    .size(11.5)
-                    .color(COLOR_TEXT_MUTED),
-                );
-            } else if status == AppStatus::WaitingForTargetApp {
-                ui.label(
-                    egui::RichText::new(
-                        "対象ソフトが起動して最前面になると、自動で反応を再開します。",
-                    )
-                    .size(11.5)
-                    .color(COLOR_TEXT_MUTED),
-                );
             }
         });
 
@@ -1211,7 +1199,15 @@ impl DrawSoundApp {
             // 2. ショートカットキー（キー入力設定・R10）
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
-                form_field_label(ui, "ショートカットキー");
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 5.0;
+                    form_field_label(ui, "ショートカットキー");
+                    help_tooltip_icon(
+                        ui,
+                        "shortcut_help",
+                        "対象ソフトが最前面のとき、登録したキーで切り替えられます。\n対応キー: A〜Z / 0〜9 / テンキー / F1〜F12（Ctrl / Alt / Shift 組み合わせ対応）",
+                    );
+                });
                 let current_shortcut = self.config.active_tool().shortcut;
                 let (pill_text, pill_fill, pill_border, pill_text_color, border_w) = if is_capturing
                 {
@@ -1286,14 +1282,6 @@ impl DrawSoundApp {
                         }
                     }
                 });
-
-                ui.label(
-                    egui::RichText::new(
-                        "対象ソフトが最前面のとき、登録したキーで切り替えられます（A〜Z / 0〜9 / テンキー Num0〜Num9・Num/・Num*・Num-・Num+・Num. / F1〜F12、Ctrl / Alt / Shift の複数組み合わせ対応）。",
-                    )
-                    .size(11.5)
-                    .color(COLOR_TEXT_MUTED),
-                );
             });
 
             subtle_divider(ui);
@@ -1368,11 +1356,6 @@ impl DrawSoundApp {
                     .size(13.5)
                     .color(COLOR_TEXT_PRIMARY),
             );
-            ui.label(
-                egui::RichText::new("描く速さや画面上の横位置に合わせて描画音に変化をつけます。")
-                    .size(11.5)
-                    .color(COLOR_TEXT_MUTED),
-            );
 
             subtle_divider(ui);
 
@@ -1382,7 +1365,7 @@ impl DrawSoundApp {
             let (sv_changed, sv_persist) = modulation_row(
                 ui,
                 "速度で音量を変化",
-                "ゆっくり描くと控えめに、速く描くと大きく鳴ります",
+                None,
                 "強さ",
                 &mut self.config.speed_volume_enabled,
                 &mut self.config.speed_volume_strength,
@@ -1395,7 +1378,7 @@ impl DrawSoundApp {
             let (sp_changed, sp_persist) = modulation_row(
                 ui,
                 "速度で再生速度を変化",
-                "速く描くほど音程・テンポが滑らかに上がります",
+                Some("速く描くほど音程・テンポが滑らかに上がります"),
                 "強さ",
                 &mut self.config.speed_pitch_enabled,
                 &mut self.config.speed_pitch_strength,
@@ -1408,7 +1391,7 @@ impl DrawSoundApp {
             let (pan_changed, pan_persist) = modulation_row(
                 ui,
                 "左右パン（定位）",
-                "キャンバスの左右の位置に合わせて音を振ります",
+                Some("キャンバスの左右の位置に合わせて音を振ります"),
                 "広がり",
                 &mut self.config.pan_enabled,
                 &mut self.config.pan_strength,
@@ -1437,7 +1420,7 @@ impl DrawSoundApp {
             let toggled = labeled_toggle_row(
                 ui,
                 "UIカーソル上では鳴らさない",
-                "ツールバーやメニューなど矢印カーソル上での誤再生を防ぎます。",
+                Some("ツールバーやメニューなど矢印カーソル上での誤再生を防ぎます。"),
                 &mut ignore_ui,
             );
 
@@ -1868,57 +1851,62 @@ fn show_file_pill(ui: &mut egui::Ui, label: &str, full_path: Option<&str>) {
         });
 }
 
+fn help_tooltip_icon(ui: &mut egui::Ui, id_salt: impl egui::AsIdSalt, tooltip: &str) {
+    let size = egui::vec2(16.0, 16.0);
+    let (rect, resp) = ui.allocate_exact_size(size, egui::Sense::hover());
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::Help);
+    }
+
+    if ui.is_rect_visible(rect) {
+        let hover_t = ui.ctx().animate_bool_with_time(
+            ui.make_persistent_id(id_salt).with("help_hover"),
+            resp.hovered(),
+            HOVER_ANIM_SECONDS,
+        );
+        let fill = lerp_color(COLOR_INSET_BG, COLOR_ACCENT_SOFT, hover_t);
+        let border = lerp_color(COLOR_BORDER_STRONG, COLOR_ACCENT, hover_t);
+        let text_color = lerp_color(COLOR_TEXT_MUTED, COLOR_ACCENT_TEXT, hover_t);
+        let center = rect.center();
+        let radius = size.x * 0.5;
+
+        ui.painter()
+            .circle(center, radius, fill, egui::Stroke::new(1.0, border));
+        let galley = ui.painter().layout_no_wrap(
+            "?".to_string(),
+            egui::FontId::proportional(10.5),
+            text_color,
+        );
+        let text_pos = center - galley.size() * 0.5;
+        ui.painter().galley(text_pos, galley, text_color);
+    }
+
+    resp.on_hover_text(tooltip);
+}
+
 fn labeled_toggle_row(
     ui: &mut egui::Ui,
     title: &str,
-    description: &str,
+    tooltip: Option<&str>,
     enabled: &mut bool,
 ) -> bool {
-    const TOGGLE_WIDTH: f32 = 40.0;
-    const GAP: f32 = 12.0;
-
     let mut changed = false;
-    let total_w = ui.available_width();
-    let text_w = (total_w - TOGGLE_WIDTH - GAP).max(120.0);
 
-    ui.horizontal_top(|ui| {
-        ui.spacing_mut().item_spacing.x = GAP;
-
-        ui.allocate_ui_with_layout(
-            egui::vec2(text_w, 0.0),
-            egui::Layout::top_down(egui::Align::LEFT),
-            |ui| {
-                ui.set_width(text_w);
-                ui.spacing_mut().item_spacing.y = 2.0;
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(title)
-                            .size(13.0)
-                            .color(COLOR_TEXT_PRIMARY),
-                    )
-                    .wrap(),
-                );
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(description)
-                            .size(11.5)
-                            .color(COLOR_TEXT_MUTED),
-                    )
-                    .wrap(),
-                );
-            },
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 6.0;
+        ui.label(
+            egui::RichText::new(title)
+                .size(13.0)
+                .color(COLOR_TEXT_PRIMARY),
         );
-
-        ui.allocate_ui_with_layout(
-            egui::vec2(TOGGLE_WIDTH, 0.0),
-            egui::Layout::top_down(egui::Align::Center),
-            |ui| {
-                ui.add_space(4.0);
-                if toggle_switch(ui, enabled).changed() {
-                    changed = true;
-                }
-            },
-        );
+        if let Some(tip) = tooltip {
+            help_tooltip_icon(ui, ("toggle_help", title), tip);
+        }
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if toggle_switch(ui, enabled).changed() {
+                changed = true;
+            }
+        });
     });
 
     changed
@@ -1927,7 +1915,7 @@ fn labeled_toggle_row(
 fn modulation_row(
     ui: &mut egui::Ui,
     title: &str,
-    description: &str,
+    tooltip: Option<&str>,
     slider_label: &str,
     enabled: &mut bool,
     strength: &mut u8,
@@ -1936,7 +1924,7 @@ fn modulation_row(
     let mut mod_changed = false;
     let mut should_persist = false;
 
-    if labeled_toggle_row(ui, title, description, enabled) {
+    if labeled_toggle_row(ui, title, tooltip, enabled) {
         mod_changed = true;
         should_persist = true;
     }
@@ -2347,6 +2335,7 @@ fn apply_soda_mint_theme(ctx: &egui::Context) {
     style.spacing.item_spacing = egui::vec2(8.0, 8.0);
     style.spacing.button_padding = egui::vec2(10.0, 5.0);
     style.spacing.combo_height = 240.0;
+    style.spacing.tooltip_width = 260.0;
     style.spacing.interact_size.y = 26.0;
 
     style
