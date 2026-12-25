@@ -19,6 +19,8 @@ jobs:
       CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
 
       - name: Windows Defender のスキャン対象からビルド先を除外
         shell: pwsh
@@ -74,13 +76,35 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
           ZIP_PATH: ${{ steps.package.outputs.zip_path }}
         run: |
-          $notes = @'
+          [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+
+          $prevTag = git describe --tags --abbrev=0 --match "v*" "$($env:TAG)^" 2>$null
+          if ($LASTEXITCODE -eq 0 -and $prevTag) {
+            $commits = @(git -c i18n.logOutputEncoding=utf-8 log "$prevTag..$($env:TAG)" --no-merges --pretty=format:"- %s")
+            $compareLine = "`n**Full Changelog**: https://github.com/$($env:REPO)/compare/$prevTag...$($env:TAG)"
+          } else {
+            $commits = @(git -c i18n.logOutputEncoding=utf-8 log "$($env:TAG)" --no-merges --pretty=format:"- %s")
+            $compareLine = ""
+          }
+
+          if ($commits.Count -gt 0) {
+            $changesBody = ($commits -join "`n") + $compareLine
+          } else {
+            $changesBody = "- 変更内容の記載はありません"
+          }
+
+          $notes = @"
+          ## 変更内容
+
+          $changesBody
+
           ## 使い方
 
           1. 添付の ZIP ファイルをダウンロードし、右クリック → **「すべて展開」** で展開します。
-          2. 中にある `draw-sound-player.exe` をダブルクリックして起動します。
+          2. 中にある ``draw-sound-player.exe`` をダブルクリックして起動します。
              - 初回起動時に「Windows によって PC が保護されました」と表示された場合は、**「詳細情報」→「実行」** を押してください。
           3. 対象のペイントソフトを起動した状態で、本ツールの「アプリ一覧を更新」→ 対象ソフトを選択します。
           4. 必要に応じて「WAV / MP3を選ぶ…」で好みの描画音源（WAV / MP3）に差し替えてください。
@@ -88,7 +112,7 @@ jobs:
           ## OBS Studio での取り込み方法
 
           1. 本ツールを起動した状態で、OBS のソース追加「＋」→ **「アプリケーション音声キャプチャ（ベータ）」** を選びます。
-          2. ウィンドウ一覧から **`Draw Sound Player`** を選択すると、BGM や声と別トラックで音量調整できます。
-          '@
+          2. ウィンドウ一覧から **``Draw Sound Player``** を選択すると、BGM や声と別トラックで音量調整できます。
+          "@
           Set-Content -Path "release-notes.md" -Value $notes -Encoding utf8
           gh release create $env:TAG $env:ZIP_PATH --title $env:TAG --notes-file release-notes.md
