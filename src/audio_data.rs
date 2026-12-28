@@ -1,7 +1,8 @@
 use crate::tools::SwitchSoundSetting;
 use std::fmt;
-use std::fs;
-use std::io::{Cursor, ErrorKind};
+use std::fs::File;
+use std::io::{Cursor, ErrorKind, Read};
+use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use symphonia::core::codecs::{CodecParameters, audio::AudioDecoderOptions};
@@ -12,6 +13,17 @@ use symphonia::core::meta::MetadataOptions;
 
 pub const DEFAULT_WAV_BYTES: &[u8] = include_bytes!("../assets/default_draw.wav");
 pub const DEFAULT_SWITCH_WAV_BYTES: &[u8] = include_bytes!("../assets/default_switch.wav");
+
+/// 描画音源の長さの上限。
+pub const MAX_DRAW_SECONDS: u32 = 60;
+/// 切替効果音の長さの上限。
+pub const MAX_SWITCH_SECONDS: u32 = 10;
+/// 読み込むファイルの大きさの上限。60秒の96kHz・32bit・ステレオWAV（約46MB）が収まる。
+const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
+const SUPPORTED_SAMPLE_RATES: RangeInclusive<u32> = 4_000..=384_000;
+const MAX_CHANNELS: u16 = 8;
+/// MP3は変換時に前後へ短い無音が付くため、その分だけ上限を超えてもよいことにする。
+const MP3_PADDING_FRAMES: usize = 4 * 1152;
 
 #[derive(Debug, Clone)]
 pub struct AudioClip {
@@ -77,6 +89,8 @@ pub enum AudioLoadError {
     InvalidAudio(String),
     UnsupportedFormat(String),
     EmptyAudio,
+    TooLong { max_seconds: u32 },
+    FileTooLarge,
 }
 
 impl fmt::Display for AudioLoadError {
@@ -96,6 +110,14 @@ impl fmt::Display for AudioLoadError {
                 write!(f, "非対応の音声形式です: {msg}")
             }
             Self::EmptyAudio => write!(f, "音声データが空のファイルです"),
+            Self::TooLong { max_seconds } => {
+                write!(f, "音声ファイルが長すぎます（最大 {max_seconds} 秒まで）")
+            }
+            Self::FileTooLarge => write!(
+                f,
+                "音声ファイルが大きすぎます（最大 {}MB まで）",
+                MAX_FILE_BYTES / (1024 * 1024)
+            ),
         }
     }
 }
@@ -104,19 +126,19 @@ impl std::error::Error for AudioLoadError {}
 
 pub fn default_audio_clip() -> Arc<AudioClip> {
     Arc::new(
-        load_wav_from_bytes(DEFAULT_WAV_BYTES)
+        load_wav_from_bytes(DEFAULT_WAV_BYTES, MAX_DRAW_SECONDS)
             .expect("bundled default_draw.wav must be a valid WAV asset"),
     )
 }
 
 pub fn default_switch_clip() -> Arc<AudioClip> {
     Arc::new(
-        load_wav_from_bytes(DEFAULT_SWITCH_WAV_BYTES)
+        load_wav_from_bytes(DEFAULT_SWITCH_WAV_BYTES, MAX_SWITCH_SECONDS)
             .expect("bundled default_switch.wav must be a valid WAV asset"),
     )
 }
 
-pub fn load_audio_from_path(path: &Path) -> Result<AudioClip, AudioLoadError> {
+pub fn load_audio_from_path(path: &Path, max_seconds: u32) -> Result<AudioClip, AudioLoadError> {
     enum AudioKind {
         Wav,
         Mp3,
@@ -128,18 +150,44 @@ pub fn load_audio_from_path(path: &Path) -> Result<AudioClip, AudioLoadError> {
         _ => return Err(AudioLoadError::UnsupportedExtension(path.to_path_buf())),
     };
 
-    let bytes = fs::read(path).map_err(|err| {
-        if err.kind() == ErrorKind::NotFound {
-            AudioLoadError::FileNotFound(path.to_path_buf())
-        } else {
-            AudioLoadError::Io(err.to_string())
-        }
-    })?;
+    let bytes = read_limited(path)?;
 
     match kind {
-        AudioKind::Wav => load_wav_from_bytes(&bytes),
-        AudioKind::Mp3 => load_mp3_from_bytes(&bytes),
+        AudioKind::Wav => load_wav_from_bytes(&bytes, max_seconds),
+        AudioKind::Mp3 => load_mp3_from_bytes(bytes, max_seconds),
     }
+}
+
+/// 大きすぎるファイルは、上限を超えたところで読むのをやめる。
+fn read_limited(path: &Path) -> Result<Vec<u8>, AudioLoadError> {
+    let mut bytes = Vec::new();
+    File::open(path)
+        .and_then(|file| file.take(MAX_FILE_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|err| {
+            if err.kind() == ErrorKind::NotFound {
+                AudioLoadError::FileNotFound(path.to_path_buf())
+            } else {
+                AudioLoadError::Io(err.to_string())
+            }
+        })?;
+    if bytes.len() as u64 > MAX_FILE_BYTES {
+        return Err(AudioLoadError::FileTooLarge);
+    }
+    Ok(bytes)
+}
+
+fn validate_spec(channels: u16, sample_rate: u32) -> Result<(), AudioLoadError> {
+    if (1..=MAX_CHANNELS).contains(&channels) && SUPPORTED_SAMPLE_RATES.contains(&sample_rate) {
+        Ok(())
+    } else {
+        Err(AudioLoadError::InvalidAudio(format!(
+            "チャンネル数またはサンプルレートが不正です（{channels}ch / {sample_rate}Hz）"
+        )))
+    }
+}
+
+fn max_frames(sample_rate: u32, max_seconds: u32) -> usize {
+    sample_rate as usize * max_seconds as usize
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -202,7 +250,7 @@ fn parse_wav_fmt(chunk: &[u8]) -> Result<WavFmt, AudioLoadError> {
     })
 }
 
-pub fn load_wav_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
+pub fn load_wav_from_bytes(bytes: &[u8], max_seconds: u32) -> Result<AudioClip, AudioLoadError> {
     if bytes.len() < 12 || &bytes[0..4] != b"RIFF" || &bytes[8..12] != b"WAVE" {
         return Err(AudioLoadError::InvalidAudio(
             "有効な RIFF/WAVE ヘッダーではありません".to_string(),
@@ -257,10 +305,10 @@ pub fn load_wav_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
         AudioLoadError::InvalidAudio("WAV に data チャンクが見つかりません".to_string())
     })?;
 
-    if fmt.channels == 0 || fmt.sample_rate == 0 {
-        return Err(AudioLoadError::InvalidAudio(
-            "チャンネル数またはサンプルレートが不正です".to_string(),
-        ));
+    validate_spec(fmt.channels, fmt.sample_rate)?;
+    let bytes_per_frame = usize::from(fmt.channels) * usize::from((fmt.bits_per_sample / 8).max(1));
+    if data.len() / bytes_per_frame > max_frames(fmt.sample_rate, max_seconds) {
+        return Err(AudioLoadError::TooLong { max_seconds });
     }
 
     let samples: Vec<f32> = match (fmt.sample_format, fmt.bits_per_sample) {
@@ -319,8 +367,8 @@ pub fn load_wav_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
     AudioClip::from_interleaved(samples, fmt.channels, fmt.sample_rate)
 }
 
-pub fn load_mp3_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
-    let cursor = Cursor::new(bytes.to_vec());
+pub fn load_mp3_from_bytes(bytes: Vec<u8>, max_seconds: u32) -> Result<AudioClip, AudioLoadError> {
+    let cursor = Cursor::new(bytes);
     let mss = MediaSourceStream::new(Box::new(cursor), MediaSourceStreamOptions::default());
 
     let mut hint = Hint::new();
@@ -387,11 +435,17 @@ pub fn load_mp3_from_bytes(bytes: &[u8]) -> Result<AudioClip, AudioLoadError> {
                         ));
                     }
                 } else {
+                    validate_spec(ch, rate)?;
                     detected_channels = Some(ch);
                     detected_rate = Some(rate);
                 }
 
                 let start = samples.len();
+                if (start + n) / usize::from(ch)
+                    > max_frames(rate, max_seconds) + MP3_PADDING_FRAMES
+                {
+                    return Err(AudioLoadError::TooLong { max_seconds });
+                }
                 samples.resize(start + n, 0.0);
                 decoded.copy_to_slice_interleaved::<f32, _>(&mut samples[start..]);
                 for s in &mut samples[start..] {
@@ -430,7 +484,7 @@ pub fn resolve_audio_source(custom_path: Option<&Path>) -> ResolvedAudio {
             error_message: None,
             fell_back_to_default: false,
         },
-        Some(path) => match load_audio_from_path(path) {
+        Some(path) => match load_audio_from_path(path, MAX_DRAW_SECONDS) {
             Ok(clip) => ResolvedAudio {
                 clip: Arc::new(clip),
                 active_custom_path: Some(path.to_path_buf()),
@@ -469,7 +523,7 @@ pub fn resolve_switch_sound(setting: &SwitchSoundSetting) -> ResolvedSwitchSound
             error_message: None,
             fell_back_to_default: false,
         },
-        SwitchSoundSetting::Custom(path) => match load_audio_from_path(path) {
+        SwitchSoundSetting::Custom(path) => match load_audio_from_path(path, MAX_SWITCH_SECONDS) {
             Ok(clip) => ResolvedSwitchSound {
                 clip: Some(Arc::new(clip)),
                 effective_setting: SwitchSoundSetting::Custom(path.clone()),
@@ -489,6 +543,7 @@ pub fn resolve_switch_sound(setting: &SwitchSoundSetting) -> ResolvedSwitchSound
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
     fn unique_temp_file(name: &str) -> PathBuf {
@@ -709,11 +764,108 @@ mod tests {
         }
         write_test_wav(&path, WAVE_FORMAT_IEEE_FLOAT, 2, 44_100, 32, &data);
 
-        let clip = load_audio_from_path(&path).expect("load float wav");
+        let clip = load_audio_from_path(&path, MAX_DRAW_SECONDS).expect("load float wav");
         assert_eq!(clip.frame_count(), 2);
         assert_eq!(clip.stereo_frame(0), (0.25, -0.75));
         assert_eq!(clip.stereo_frame(1), (1.0, 0.0));
 
         let _ = fs::remove_file(&path);
+    }
+
+    fn load_silent_wav(
+        channels: u16,
+        sample_rate: u32,
+        frames: usize,
+    ) -> Result<AudioClip, AudioLoadError> {
+        let path = unique_temp_file(&format!("silent-{channels}-{sample_rate}-{frames}.wav"));
+        write_test_wav(
+            &path,
+            WAVE_FORMAT_PCM,
+            channels,
+            sample_rate,
+            8,
+            &vec![128; frames * usize::from(channels)],
+        );
+        let result = load_audio_from_path(&path, 60);
+        let _ = fs::remove_file(&path);
+        result
+    }
+
+    #[test]
+    fn wav_longer_than_limit_is_rejected() {
+        let clip = load_silent_wav(2, 8_000, 60 * 8_000).expect("exactly 60 seconds");
+        assert_eq!(clip.frame_count(), 60 * 8_000);
+        assert!(matches!(
+            load_silent_wav(2, 8_000, 60 * 8_000 + 1),
+            Err(AudioLoadError::TooLong { max_seconds: 60 })
+        ));
+    }
+
+    #[test]
+    fn mp3_longer_than_limit_is_rejected() {
+        // 1フレームは1152サンプル。44100Hzの10秒は約383フレーム。
+        let frame = &minimal_valid_mp3_bytes(false)[..417];
+        assert!(load_mp3_from_bytes(frame.repeat(384), 10).is_ok());
+        assert_eq!(
+            load_mp3_from_bytes(frame.repeat(500), 10).err(),
+            Some(AudioLoadError::TooLong { max_seconds: 10 })
+        );
+    }
+
+    #[test]
+    fn draw_sound_and_switch_sound_have_their_own_limits() {
+        let path = unique_temp_file("11-seconds.wav");
+        write_test_wav(&path, WAVE_FORMAT_PCM, 1, 8_000, 8, &vec![128; 11 * 8_000]);
+
+        assert!(!resolve_audio_source(Some(&path)).fell_back_to_default);
+        let switch = resolve_switch_sound(&SwitchSoundSetting::Custom(path.clone()));
+        assert!(switch.fell_back_to_default);
+        assert!(
+            switch
+                .error_message
+                .is_some_and(|m| m.contains("最大 10 秒まで"))
+        );
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn too_large_file_is_rejected() {
+        let path = unique_temp_file("large.wav");
+        let file = File::create(&path).expect("create");
+        file.set_len(MAX_FILE_BYTES + 1).expect("set_len");
+        assert_eq!(
+            load_audio_from_path(&path, 60).err(),
+            Some(AudioLoadError::FileTooLarge)
+        );
+        file.set_len(MAX_FILE_BYTES).expect("set_len");
+        assert_ne!(
+            load_audio_from_path(&path, 60).err(),
+            Some(AudioLoadError::FileTooLarge)
+        );
+        drop(file);
+        let _ = fs::remove_file(&path);
+    }
+
+    #[test]
+    fn abnormal_wav_headers_are_rejected() {
+        for (channels, sample_rate) in [(0, 44_100), (9, 44_100), (1, 0), (1, 3_999), (1, u32::MAX)]
+        {
+            let wav = |chunk_size: u32| {
+                let mut wav = b"RIFF\0\0\0\0WAVEfmt \x10\0\0\0\x01\0".to_vec();
+                wav.extend_from_slice(&u16::to_le_bytes(channels));
+                wav.extend_from_slice(&u32::to_le_bytes(sample_rate));
+                wav.extend_from_slice(&[0, 0, 0, 0, 2, 0, 16, 0]);
+                wav.extend_from_slice(b"data");
+                wav.extend_from_slice(&chunk_size.to_le_bytes());
+                wav.extend_from_slice(&[0; 32]);
+                wav
+            };
+            for chunk_size in [32, u32::MAX] {
+                assert!(matches!(
+                    load_wav_from_bytes(&wav(chunk_size), 60),
+                    Err(AudioLoadError::InvalidAudio(_))
+                ));
+            }
+        }
     }
 }
