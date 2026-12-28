@@ -1,5 +1,5 @@
 use crate::audio_data::{
-    AudioClip, default_audio_clip, default_switch_clip, resolve_audio_source, resolve_switch_sound,
+    AudioClip, default_audio_clip, default_switch_clip, resolve_draw_loop, resolve_switch_sound,
 };
 use crate::audio_output::AudioHandle;
 use crate::config::{AppConfig, default_config_path, load_config, save_config};
@@ -8,8 +8,9 @@ use crate::detector::{
 };
 use crate::platform::{RunningApp, exe_names_equal};
 use crate::tools::{
-    CaptureStepResult, DEFAULT_TOOL_NAME, Modifiers, Shortcut, ShortcutCapture, ShortcutKey,
-    ShortcutWatcher, SwitchSoundSetting, ToolPreset, delete_tool, validate_shortcut_assignment,
+    CaptureStepResult, DEFAULT_TOOL_NAME, MAX_TOOL_VOLUME_PERCENT, Modifiers, Shortcut,
+    ShortcutCapture, ShortcutKey, ShortcutWatcher, SwitchSoundSetting, ToolPreset, delete_tool,
+    validate_shortcut_assignment,
 };
 use crate::update::Version;
 use crate::win_instance::SingleInstance;
@@ -127,6 +128,7 @@ struct SharedMonitorState {
     target_exe: Option<String>,
     paused: bool,
     ignore_ui_cursor: bool,
+    suppress_modifier_keys: bool,
     test_playing: bool,
     capturing_shortcut: bool,
     modulation: ModulationSettings,
@@ -213,7 +215,7 @@ impl DrawSoundApp {
         let mut config_modified = false;
         let mut loaded_tools = Vec::with_capacity(config.tools.len());
         for tool in &mut config.tools {
-            let resolved_draw = resolve_audio_source(tool.custom_wav_path.as_deref());
+            let resolved_draw = resolve_draw_loop(tool.custom_wav_path.as_deref());
             if resolved_draw.fell_back_to_default {
                 tool.custom_wav_path = None;
                 config_modified = true;
@@ -248,7 +250,11 @@ impl DrawSoundApp {
         config.active_tool_index = active_idx;
 
         let initial_clip = Arc::clone(&loaded_tools[active_idx].draw_clip);
-        let audio = Arc::new(AudioHandle::start(initial_clip, config.volume_gain()));
+        let audio = Arc::new(AudioHandle::start(
+            initial_clip,
+            config.tools[active_idx].volume_gain(),
+            config.volume_gain(),
+        ));
 
         let initial_status = if config.target_exe.is_some() {
             AppStatus::WaitingForTargetApp
@@ -261,6 +267,7 @@ impl DrawSoundApp {
             target_exe: config.target_exe.clone(),
             paused: false,
             ignore_ui_cursor: config.ignore_ui_cursor,
+            suppress_modifier_keys: config.suppress_modifier_keys,
             test_playing: false,
             capturing_shortcut: false,
             modulation,
@@ -430,6 +437,12 @@ impl DrawSoundApp {
         }
     }
 
+    fn play_draw_sound_of(&self, idx: usize) {
+        let tool = &self.loaded_tools[idx];
+        self.audio
+            .set_clip(Arc::clone(&tool.draw_clip), tool.preset.volume_gain());
+    }
+
     fn select_active_tool(&mut self, new_idx: usize, paused: bool) {
         if new_idx >= self.loaded_tools.len() || new_idx == self.config.active_tool_index {
             return;
@@ -443,8 +456,7 @@ impl DrawSoundApp {
         }
         self.sync_tools_to_shared();
 
-        self.audio
-            .set_clip(Arc::clone(&self.loaded_tools[new_idx].draw_clip));
+        self.play_draw_sound_of(new_idx);
         if !paused
             && self.audio.is_healthy()
             && let Some(sfx) = &self.loaded_tools[new_idx].switch_clip
@@ -480,8 +492,7 @@ impl DrawSoundApp {
                 self.loaded_tools.remove(delete_idx);
                 self.config.active_tool_index = next_active;
                 self.sync_tools_to_shared();
-                self.audio
-                    .set_clip(Arc::clone(&self.loaded_tools[next_active].draw_clip));
+                self.play_draw_sound_of(next_active);
                 self.error_message = None;
                 self.persist_config();
             }
@@ -498,8 +509,7 @@ impl DrawSoundApp {
         };
 
         let idx = self.config.active_tool_index;
-        let resolved = resolve_audio_source(Some(&path));
-        self.audio.set_clip(Arc::clone(&resolved.clip));
+        let resolved = resolve_draw_loop(Some(&path));
 
         if resolved.fell_back_to_default {
             self.config.tools[idx].custom_wav_path = None;
@@ -510,6 +520,7 @@ impl DrawSoundApp {
         }
         self.loaded_tools[idx].preset = self.config.tools[idx].clone();
         self.loaded_tools[idx].draw_clip = resolved.clip;
+        self.play_draw_sound_of(idx);
         self.sync_tools_to_shared();
         self.persist_config();
     }
@@ -518,10 +529,10 @@ impl DrawSoundApp {
         self.stop_shortcut_capture();
         let idx = self.config.active_tool_index;
         let clip = default_audio_clip();
-        self.audio.set_clip(Arc::clone(&clip));
         self.config.tools[idx].custom_wav_path = None;
         self.loaded_tools[idx].preset = self.config.tools[idx].clone();
         self.loaded_tools[idx].draw_clip = clip;
+        self.play_draw_sound_of(idx);
         self.error_message = None;
         self.sync_tools_to_shared();
         self.persist_config();
@@ -1395,6 +1406,36 @@ impl DrawSoundApp {
                         self.reset_active_draw_wav();
                     }
                 });
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 6.0;
+                    ui.label(
+                        egui::RichText::new("音量")
+                            .size(12.0)
+                            .color(COLOR_TEXT_SECONDARY),
+                    );
+                    help_tooltip_icon(
+                        ui,
+                        "tool_volume_help",
+                        "このツールの描画音だけの音量です。\n100% が元の音量で、メインタブの音量と掛け合わされます。",
+                    );
+                    ui.spacing_mut().slider_width = (ui.available_width() - 68.0).max(110.0);
+                    let resp = ui.add(
+                        egui::Slider::new(
+                            &mut self.config.tools[idx].volume_percent,
+                            0..=MAX_TOOL_VOLUME_PERCENT,
+                        )
+                        .suffix("%"),
+                    );
+                    if resp.changed() {
+                        self.loaded_tools[idx].preset = self.config.tools[idx].clone();
+                        self.audio
+                            .set_clip_gain(self.config.tools[idx].volume_gain());
+                        self.sync_tools_to_shared();
+                    }
+                    if resp.drag_stopped() || (resp.changed() && !resp.dragged()) {
+                        self.persist_config();
+                    }
+                });
             });
 
             subtle_divider(ui);
@@ -1514,6 +1555,22 @@ impl DrawSoundApp {
                 self.config.ignore_ui_cursor = ignore_ui;
                 if let Ok(mut guard) = self.shared.lock() {
                     guard.ignore_ui_cursor = ignore_ui;
+                }
+                self.persist_config();
+            }
+
+            subtle_divider(ui);
+
+            if labeled_toggle_row(
+                ui,
+                "Space / Alt / Ctrl 操作中は鳴らさない",
+                Some(
+                    "画面の移動・回転・拡大やスポイトなど、キーを押しながらの操作で音が鳴るのを防ぎます。",
+                ),
+                &mut self.config.suppress_modifier_keys,
+            ) {
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.suppress_modifier_keys = self.config.suppress_modifier_keys;
                 }
                 self.persist_config();
             }
@@ -2156,6 +2213,7 @@ fn spawn_monitor_thread(
                 target_exe,
                 paused,
                 ignore_ui_cursor,
+                suppress_modifier_keys,
                 test_playing,
                 capturing_shortcut,
                 modulation,
@@ -2168,6 +2226,7 @@ fn spawn_monitor_thread(
                         g.target_exe.clone(),
                         g.paused,
                         g.ignore_ui_cursor,
+                        g.suppress_modifier_keys,
                         g.test_playing,
                         g.capturing_shortcut,
                         g.modulation,
@@ -2179,6 +2238,7 @@ fn spawn_monitor_thread(
                     (
                         None,
                         false,
+                        true,
                         true,
                         false,
                         false,
@@ -2194,6 +2254,7 @@ fn spawn_monitor_thread(
             }
             detector.set_paused(paused);
             detector.set_ignore_ui_cursor(ignore_ui_cursor);
+            detector.set_suppress_with_keys(suppress_modifier_keys);
             detector.set_modulation(modulation);
 
             let audio_available = audio.is_healthy();
@@ -2225,7 +2286,10 @@ fn spawn_monitor_thread(
                 &key_snapshot,
             ) && let Some(new_tool) = tools_snapshot.get(new_idx)
             {
-                audio.set_clip(Arc::clone(&new_tool.draw_clip));
+                audio.set_clip(
+                    Arc::clone(&new_tool.draw_clip),
+                    new_tool.preset.volume_gain(),
+                );
                 if audio_available && let Some(sfx) = &new_tool.switch_clip {
                     audio.play_one_shot(Arc::clone(sfx));
                 }

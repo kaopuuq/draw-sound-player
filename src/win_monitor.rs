@@ -17,7 +17,7 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_SHIFT,
+    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_SHIFT, VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, EnumWindows, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
@@ -142,6 +142,7 @@ impl WindowMonitor {
                 client_rect_x_range: None,
                 in_window_move_or_menu: false,
                 is_ui_cursor: false,
+                suppress_key_down: false,
             };
         };
 
@@ -176,6 +177,7 @@ impl WindowMonitor {
             client_rect_x_range,
             in_window_move_or_menu,
             is_ui_cursor,
+            suppress_key_down,
         ) = if let Some(hwnd) = fg_target_hwnd {
             let (in_client, x_range) = client_area_info(hwnd, cursor_pos);
             (
@@ -184,9 +186,13 @@ impl WindowMonitor {
                 x_range,
                 is_window_in_move_or_menu(hwnd),
                 is_current_cursor_ui(&self.ui_cursors),
+                // Shift は直線を引くときなど描画と一緒に使われるため含めない。
+                [VK_SPACE, VK_MENU, VK_CONTROL]
+                    .iter()
+                    .any(|vk| is_vk_down(vk.0)),
             )
         } else {
-            (false, false, None, false, false)
+            (false, false, None, false, false, false)
         };
 
         InputSnapshot {
@@ -199,6 +205,7 @@ impl WindowMonitor {
             client_rect_x_range,
             in_window_move_or_menu,
             is_ui_cursor,
+            suppress_key_down,
         }
     }
 }

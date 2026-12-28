@@ -62,6 +62,8 @@ pub struct InputSnapshot {
     pub client_rect_x_range: Option<(i32, i32)>,
     pub in_window_move_or_menu: bool,
     pub is_ui_cursor: bool,
+    /// Space / Alt / Ctrl のいずれかが押されている。
+    pub suppress_key_down: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -93,6 +95,7 @@ pub struct DrawingDetector {
     paused: bool,
     audio_available: bool,
     ignore_ui_cursor: bool,
+    suppress_with_keys: bool,
     test_playing: bool,
     modulation: ModulationSettings,
     was_button_down: bool,
@@ -114,6 +117,7 @@ impl DrawingDetector {
             paused: false,
             audio_available: true,
             ignore_ui_cursor: true,
+            suppress_with_keys: true,
             test_playing: false,
             modulation: ModulationSettings::default(),
             was_button_down: false,
@@ -149,6 +153,13 @@ impl DrawingDetector {
     pub fn set_ignore_ui_cursor(&mut self, ignore: bool) {
         if self.ignore_ui_cursor != ignore {
             self.ignore_ui_cursor = ignore;
+            self.reset_stroke();
+        }
+    }
+
+    pub fn set_suppress_with_keys(&mut self, suppress: bool) {
+        if self.suppress_with_keys != suppress {
+            self.suppress_with_keys = suppress;
             self.reset_stroke();
         }
     }
@@ -218,7 +229,8 @@ impl DrawingDetector {
 
         let can_draw_here = snapshot.in_client_area
             && !snapshot.in_window_move_or_menu
-            && (!self.ignore_ui_cursor || !snapshot.is_ui_cursor);
+            && (!self.ignore_ui_cursor || !snapshot.is_ui_cursor)
+            && (!self.suppress_with_keys || !snapshot.suppress_key_down);
 
         if !self.was_button_down {
             self.was_button_down = true;
@@ -370,6 +382,7 @@ mod tests {
             client_rect_x_range: Some((0, 1000)),
             in_window_move_or_menu: false,
             is_ui_cursor: false,
+            suppress_key_down: false,
         }
     }
 
@@ -741,5 +754,62 @@ mod tests {
         let back = d.update(snap(20, false, false, false, (50, 50)));
         assert_eq!(back.status, AppStatus::Paused);
         assert!(!back.should_play);
+    }
+
+    fn with_key(snapshot: InputSnapshot) -> InputSnapshot {
+        InputSnapshot {
+            suppress_key_down: true,
+            ..snapshot
+        }
+    }
+
+    #[test]
+    fn drag_started_with_suppress_key_never_plays_until_pen_is_lifted() {
+        let mut d = DrawingDetector::new(DEFAULT_INACTIVITY_GRACE_MS);
+        d.set_target_selected(true);
+
+        // Space を押しながらのドラッグ（画面移動）
+        d.update(with_key(snap(0, true, true, true, (0, 0))));
+        assert!(
+            !d.update(with_key(snap(10, true, true, true, (50, 0))))
+                .should_play
+        );
+        // ペンより先に Space を離しても、同じドラッグの間は鳴らない
+        assert!(!d.update(snap(20, true, true, true, (100, 0))).should_play);
+
+        // 離して描き直せば鳴る
+        d.update(snap(30, true, true, false, (100, 0)));
+        d.update(snap(40, true, true, true, (100, 0)));
+        assert!(d.update(snap(50, true, true, true, (120, 0))).should_play);
+    }
+
+    #[test]
+    fn suppress_key_pressed_mid_stroke_stops_and_movement_after_release_resumes() {
+        let mut d = DrawingDetector::new(DEFAULT_INACTIVITY_GRACE_MS);
+        d.set_target_selected(true);
+
+        d.update(snap(0, true, true, true, (0, 0)));
+        assert!(d.update(snap(10, true, true, true, (20, 0))).should_play);
+
+        let held = d.update(with_key(snap(20, true, true, true, (40, 0))));
+        assert_eq!(held.status, AppStatus::Idle);
+        assert!(!held.should_play);
+
+        // 離しただけでは鳴らず、動かすと鳴る
+        assert!(!d.update(snap(30, true, true, true, (40, 0))).should_play);
+        assert!(d.update(snap(40, true, true, true, (60, 0))).should_play);
+    }
+
+    #[test]
+    fn suppress_key_is_ignored_when_setting_is_off() {
+        let mut d = DrawingDetector::new(DEFAULT_INACTIVITY_GRACE_MS);
+        d.set_target_selected(true);
+        d.set_suppress_with_keys(false);
+
+        d.update(with_key(snap(0, true, true, true, (0, 0))));
+        assert!(
+            d.update(with_key(snap(10, true, true, true, (20, 0))))
+                .should_play
+        );
     }
 }

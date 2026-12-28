@@ -5,6 +5,7 @@ pub const FADE_IN_MS: f32 = 20.0;
 pub const FADE_OUT_MS: f32 = 80.0;
 const PARAM_SMOOTH_MS: f32 = 15.0;
 const MAX_ONE_SHOTS: usize = 4;
+const MAX_CLIP_GAIN: f32 = 2.0;
 
 #[derive(Debug, Clone)]
 struct OneShotVoice {
@@ -19,6 +20,8 @@ pub struct LoopPlayer {
     fade_gain: f32,
     current_volume: f32,
     target_volume: f32,
+    current_clip_gain: f32,
+    target_clip_gain: f32,
     current_speed_volume: f32,
     target_speed_volume: f32,
     current_playback_rate: f32,
@@ -26,6 +29,8 @@ pub struct LoopPlayer {
     current_pan: f32,
     target_pan: f32,
     playing_requested: bool,
+    /// 再生開始位置を決める乱数の状態。`None`なら、止めた位置の続きから鳴らす。
+    start_random: Option<u64>,
     one_shots: Vec<OneShotVoice>,
 }
 
@@ -38,6 +43,8 @@ impl LoopPlayer {
             fade_gain: 0.0,
             current_volume: vol,
             target_volume: vol,
+            current_clip_gain: 1.0,
+            target_clip_gain: 1.0,
             current_speed_volume: 1.0,
             target_speed_volume: 1.0,
             current_playback_rate: 1.0,
@@ -45,8 +52,16 @@ impl LoopPlayer {
             current_pan: 0.0,
             target_pan: 0.0,
             playing_requested: false,
+            start_random: None,
             one_shots: Vec::with_capacity(MAX_ONE_SHOTS),
         }
+    }
+
+    /// 無音から鳴らし始めるたびに、音源の中のばらばらな位置から始める。
+    pub fn with_random_start(mut self, seed: u64) -> Self {
+        // xorshiftは状態が0だと0しか出さない。
+        self.start_random = Some(seed.max(1));
+        self
     }
 
     pub fn set_playing(&mut self, playing: bool) {
@@ -67,6 +82,15 @@ impl LoopPlayer {
         self.clip = clip;
         self.position = 0.0;
         self.fade_gain = 0.0;
+    }
+
+    /// ループ音源だけに掛ける倍率。鳴っていないときは次の再生に最初から反映し、
+    /// 鳴っているときは滑らかに変える。
+    pub fn set_clip_gain(&mut self, gain: f32) {
+        self.target_clip_gain = gain.clamp(0.0, MAX_CLIP_GAIN);
+        if self.fade_gain <= 0.0 {
+            self.current_clip_gain = self.target_clip_gain;
+        }
     }
 
     pub fn trigger_one_shot(&mut self, clip: Arc<AudioClip>) {
@@ -100,12 +124,20 @@ impl LoopPlayer {
 
         for frame in out.chunks_mut(ch) {
             if self.playing_requested {
+                if self.fade_gain <= 0.0
+                    && let Some(state) = &mut self.start_random
+                {
+                    *state = xorshift(*state);
+                    self.position = (*state % frame_count as u64) as f64;
+                }
                 self.fade_gain = (self.fade_gain + fade_in_step).min(1.0);
             } else {
                 self.fade_gain = (self.fade_gain - fade_out_step).max(0.0);
             }
 
             self.current_volume = approach(self.current_volume, self.target_volume, param_step);
+            self.current_clip_gain =
+                approach(self.current_clip_gain, self.target_clip_gain, param_step);
 
             // フェードアウト中は直前の速度連動音量・再生速度・左右パンを維持し、
             // 停止直後の音量跳ね上がりや中央へのパン戻りを防ぐ。
@@ -134,7 +166,10 @@ impl LoopPlayer {
             if self.fade_gain > 0.0 || self.playing_requested {
                 let (l, r) = sample_linear_loop(&self.clip, self.position, frame_count);
                 let (pan_l, pan_r) = balance_pan_gains(self.current_pan);
-                let gain = self.fade_gain * self.current_volume * self.current_speed_volume;
+                let gain = self.fade_gain
+                    * self.current_volume
+                    * self.current_clip_gain
+                    * self.current_speed_volume;
                 mix_l += l * gain * pan_l;
                 mix_r += r * gain * pan_r;
 
@@ -181,6 +216,13 @@ impl LoopPlayer {
             }
         }
     }
+}
+
+fn xorshift(mut state: u64) -> u64 {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    state
 }
 
 fn approach(current: f32, target: f32, step: f32) -> f32 {
@@ -498,5 +540,112 @@ mod tests {
         }
         // ピーク付近が 0.39 * 1.5 (=0.585) を超えて 2.5 倍ブーストされていることも確認
         assert!(buf.iter().copied().fold(0.0_f32, f32::max) > 0.7);
+    }
+
+    /// フェードインが終わった後の1フレームを返す。
+    fn settled_output(player: &mut LoopPlayer) -> f32 {
+        let mut buf = vec![0.0; 60];
+        player.render_interleaved(&mut buf, 1, 1000);
+        buf[59]
+    }
+
+    #[test]
+    fn output_is_product_of_master_volume_clip_gain_and_speed_volume() {
+        let mut player = LoopPlayer::new(constant_clip(0.5, 100, 1000), 0.5);
+        player.set_playing(true);
+        player.set_modulation(1.2, 1.0, 0.0);
+        player.set_clip_gain(1.5);
+        // 0.5 × 0.5 × 1.5 × 1.2 = 0.45
+        assert!((settled_output(&mut player) - 0.45).abs() < 1e-4);
+    }
+
+    #[test]
+    fn boosted_clip_never_exceeds_full_scale() {
+        for level in [1.0, -1.0] {
+            let mut player = LoopPlayer::new(constant_clip(level, 100, 1000), 1.0);
+            player.set_playing(true);
+            player.set_modulation(2.5, 1.0, 0.0);
+            player.set_clip_gain(2.0);
+            assert_eq!(settled_output(&mut player), level);
+        }
+    }
+
+    #[test]
+    fn clip_gain_change_is_smooth_while_playing_and_immediate_with_a_new_clip() {
+        let mut player = LoopPlayer::new(constant_clip(0.5, 100, 1000), 1.0);
+        player.set_playing(true);
+        settled_output(&mut player);
+
+        player.set_clip_gain(0.0);
+        let mut buf = [0.0; 30];
+        player.render_interleaved(&mut buf, 1, 1000);
+        assert!(buf[0] > 0.4, "急に無音にならない");
+        assert_eq!(buf[29], 0.0);
+
+        // 音源と一緒に変えたときは、前のツールの音量から動いていく音にならない。
+        player.set_clip(constant_clip(0.5, 100, 1000));
+        player.set_clip_gain(1.0);
+        let mut first = [0.0; 1];
+        player.render_interleaved(&mut first, 1, 1000);
+        assert!((first[0] - 0.5 * player.fade_gain()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clip_gain_does_not_change_one_shot_sound() {
+        let mut player = LoopPlayer::new(constant_clip(0.3, 100, 1000), 1.0);
+        player.set_clip_gain(0.0);
+        player.trigger_one_shot(constant_clip(0.4, 5, 1000));
+        let mut buf = [0.0; 5];
+        player.render_interleaved(&mut buf, 1, 1000);
+        assert!(buf.iter().all(|s| (s - 0.4).abs() < 1e-6));
+    }
+
+    /// 値がフレーム番号になっている音源。
+    fn numbered_clip(frames: usize) -> Arc<AudioClip> {
+        let samples = (0..frames).map(|i| i as f32 / frames as f32).collect();
+        Arc::new(AudioClip::from_interleaved(samples, 1, 1000).expect("clip"))
+    }
+
+    #[test]
+    fn each_stroke_starts_from_a_different_position_within_the_clip() {
+        let mut player = LoopPlayer::new(numbered_clip(1000), 1.0).with_random_start(1);
+        let mut starts = Vec::new();
+        for _ in 0..50 {
+            player.set_playing(true);
+            let mut first = [0.0; 1];
+            player.render_interleaved(&mut first, 1, 1000);
+            let start = first[0] / player.fade_gain() * 1000.0;
+            assert!((-0.01..=999.01).contains(&start), "{start}");
+            starts.push(start.round() as i32);
+
+            player.set_playing(false);
+            player.render_interleaved(&mut [0.0; 100], 1, 1000);
+            assert_eq!(player.fade_gain(), 0.0);
+        }
+        starts.sort_unstable();
+        // 前半と後半のどちらからも始まり、同じ位置に偏らない。
+        assert!(starts[10] < 500 && starts[40] > 500);
+        starts.dedup();
+        assert!(starts.len() > 40);
+    }
+
+    #[test]
+    fn resuming_during_fade_out_continues_without_jumping() {
+        let mut player = LoopPlayer::new(numbered_clip(1000), 1.0).with_random_start(7);
+        player.set_playing(true);
+        player.render_interleaved(&mut [0.0; 30], 1, 1000);
+        player.set_playing(false);
+        player.render_interleaved(&mut [0.0; 20], 1, 1000);
+        let before = player.position;
+        player.set_playing(true);
+        player.render_interleaved(&mut [0.0; 1], 1, 1000);
+        assert_eq!(player.position, (before + 1.0) % 1000.0);
+    }
+
+    #[test]
+    fn random_start_works_with_a_single_frame_clip_and_zero_seed() {
+        let mut player = LoopPlayer::new(constant_clip(0.5, 1, 1000), 1.0).with_random_start(0);
+        player.set_playing(true);
+        assert!((settled_output(&mut player) - 0.5).abs() < 1e-6);
     }
 }

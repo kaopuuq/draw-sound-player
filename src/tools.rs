@@ -1,9 +1,11 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::HashSet;
 use std::fmt;
 use std::path::PathBuf;
 
 pub const DEFAULT_TOOL_NAME: &str = "標準ツール";
+pub const DEFAULT_TOOL_VOLUME_PERCENT: u16 = 100;
+pub const MAX_TOOL_VOLUME_PERCENT: u16 = 200;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize)]
 pub struct Modifiers {
@@ -420,6 +422,24 @@ pub struct ToolPreset {
     pub shortcut: Option<Shortcut>,
     #[serde(default)]
     pub switch_sound: SwitchSoundSetting,
+    /// 描画音源の音量の倍率。音源ごとの録音音量の差をならすために使う。
+    #[serde(
+        default = "default_tool_volume_percent",
+        deserialize_with = "read_tool_volume_percent"
+    )]
+    pub volume_percent: u16,
+}
+
+fn default_tool_volume_percent() -> u16 {
+    DEFAULT_TOOL_VOLUME_PERCENT
+}
+
+/// 数値でない値や範囲外の値があっても、設定ファイル全体を読めなくしない。
+fn read_tool_volume_percent<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u16, D::Error> {
+    let value = serde_json::Value::deserialize(deserializer)?;
+    Ok(value.as_f64().map_or(DEFAULT_TOOL_VOLUME_PERCENT, |v| {
+        v.round().clamp(0.0, f64::from(MAX_TOOL_VOLUME_PERCENT)) as u16
+    }))
 }
 
 impl ToolPreset {
@@ -429,7 +449,12 @@ impl ToolPreset {
             custom_wav_path: None,
             shortcut: None,
             switch_sound: SwitchSoundSetting::Default,
+            volume_percent: DEFAULT_TOOL_VOLUME_PERCENT,
         }
+    }
+
+    pub fn volume_gain(&self) -> f32 {
+        f32::from(self.volume_percent.min(MAX_TOOL_VOLUME_PERCENT)) / 100.0
     }
 
     pub fn new_named(name: String) -> Self {
@@ -438,6 +463,7 @@ impl ToolPreset {
             custom_wav_path: None,
             shortcut: None,
             switch_sound: SwitchSoundSetting::Default,
+            volume_percent: DEFAULT_TOOL_VOLUME_PERCENT,
         }
     }
 }
@@ -461,6 +487,7 @@ pub fn sanitize_tools(mut tools: Vec<ToolPreset>, legacy_wav: Option<PathBuf>) -
         } else {
             tool.name = trimmed.to_string();
         }
+        tool.volume_percent = tool.volume_percent.min(MAX_TOOL_VOLUME_PERCENT);
         tool.custom_wav_path = tool
             .custom_wav_path
             .take()
@@ -629,6 +656,7 @@ mod tests {
             custom_wav_path: None,
             shortcut,
             switch_sound: SwitchSoundSetting::Default,
+            volume_percent: DEFAULT_TOOL_VOLUME_PERCENT,
         }
     }
 
@@ -973,5 +1001,34 @@ mod tests {
         let roundtrip: Shortcut = serde_json::from_str(&json).expect("deserialize multi");
         assert_eq!(roundtrip, multi);
         assert_eq!(roundtrip.to_string(), "Ctrl+Alt+Shift+Num+");
+    }
+
+    #[test]
+    fn tool_volume_defaults_to_100_and_odd_values_do_not_break_the_tool() {
+        let read = |json: &str| -> ToolPreset { serde_json::from_str(json).expect("tool") };
+        assert_eq!(read(r#"{"name":"A"}"#).volume_percent, 100);
+        for (value, expected) in [
+            ("0", 0),
+            ("150", 150),
+            ("200", 200),
+            ("201", 200),
+            ("70000", 200),
+            ("-5", 0),
+            ("49.6", 50),
+            ("null", 100),
+            (r#""大""#, 100),
+        ] {
+            let tool = read(&format!(r#"{{"name":"A","volume_percent":{value}}}"#));
+            assert_eq!(tool.volume_percent, expected, "{value}");
+        }
+    }
+
+    #[test]
+    fn tool_volume_percent_becomes_gain() {
+        let mut preset = ToolPreset::default_preset();
+        for (percent, gain) in [(0, 0.0), (50, 0.5), (100, 1.0), (200, 2.0)] {
+            preset.volume_percent = percent;
+            assert!((preset.volume_gain() - gain).abs() < 1e-6);
+        }
     }
 }
