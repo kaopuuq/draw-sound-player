@@ -1,6 +1,7 @@
 pub mod audio_data;
 pub mod audio_engine;
 pub mod config;
+pub mod crash_log;
 pub mod detector;
 pub mod platform;
 pub mod tools;
@@ -10,6 +11,8 @@ pub mod update;
 pub mod app;
 #[cfg(windows)]
 pub mod audio_output;
+#[cfg(windows)]
+pub mod win_instance;
 #[cfg(windows)]
 pub mod win_monitor;
 #[cfg(windows)]
