@@ -525,6 +525,28 @@ pub fn resolve_audio_source(custom_path: Option<&Path>) -> ResolvedAudio {
     }
 }
 
+/// 操作ウィンドウへドロップされたファイルのうち、音源として登録するもの。登録できないときは理由を返す。
+pub fn single_dropped_audio_file(paths: &[PathBuf]) -> Result<&Path, String> {
+    match paths {
+        [path] if has_supported_extension(path) => Ok(path),
+        [path] => Err(AudioLoadError::UnsupportedExtension(path.clone()).to_string()),
+        _ => Err(
+            "一度に登録できる音源は 1 つだけです。1 つだけ選んでドロップしてください".to_string(),
+        ),
+    }
+}
+
+fn has_supported_extension(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("wav") || ext.eq_ignore_ascii_case("mp3"))
+}
+
+/// 外部の描画音源を読み込み、ループ再生に使える形にする。
+pub fn load_draw_loop(path: &Path) -> Result<AudioClip, AudioLoadError> {
+    load_audio_from_path(path, MAX_DRAW_SECONDS).map(AudioClip::with_seamless_loop)
+}
+
 /// 描画音源を読み込み、ループ再生に使える形にする。同梱の標準音源は、初めからつながっている。
 pub fn resolve_draw_loop(custom_path: Option<&Path>) -> ResolvedAudio {
     let mut resolved = resolve_audio_source(custom_path);
@@ -973,5 +995,31 @@ mod tests {
             .map(|i| (clip.stereo_frame(i + 1).0 - clip.stereo_frame(i).0).abs())
             .fold(0.0, f32::max);
         assert!(seam <= inside, "seam={seam}, inside={inside}");
+    }
+
+    #[test]
+    fn single_audio_file_can_be_dropped() {
+        for name in [
+            r"C:\音源\鉛筆 1.wav",
+            "a.WAV",
+            "a.mp3",
+            "a.Mp3",
+            "v1.0 final.wav",
+        ] {
+            let paths = [PathBuf::from(name)];
+            assert_eq!(single_dropped_audio_file(&paths), Ok(Path::new(name)));
+        }
+    }
+
+    #[test]
+    fn unsupported_or_multiple_dropped_files_are_refused_with_reason() {
+        for name in ["a.ogg", "a.wav.txt", "folder", ".wav", ""] {
+            let err = single_dropped_audio_file(&[PathBuf::from(name)]).expect_err(name);
+            assert!(err.contains("WAV"), "{err}");
+        }
+        let wavs = [PathBuf::from("a.wav"), PathBuf::from("b.wav")];
+        let err = single_dropped_audio_file(&wavs).expect_err("multiple");
+        assert!(err.contains("1 つだけ"));
+        assert!(single_dropped_audio_file(&[]).is_err());
     }
 }
