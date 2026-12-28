@@ -193,13 +193,16 @@ struct DrawSoundApp {
 
 impl DrawSoundApp {
     fn new(instance: SingleInstance) -> Self {
-        let config_path = default_config_path();
+        let mut config_path = default_config_path();
         let mut error_messages: Vec<String> = Vec::new();
 
         let mut config = if let Some(path) = config_path.as_deref() {
             let loaded = load_config(path);
             if let Some(warn) = loaded.warning {
                 error_messages.push(warn);
+            }
+            if !loaded.can_save {
+                config_path = None;
             }
             loaded.config
         } else {
