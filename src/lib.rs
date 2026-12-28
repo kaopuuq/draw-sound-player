@@ -4,6 +4,7 @@ pub mod audio_link;
 pub mod config;
 pub mod crash_log;
 pub mod detector;
+pub mod pacing;
 pub mod platform;
 pub mod tools;
 pub mod update;
