@@ -128,6 +128,8 @@ impl AppConfig {
 pub struct ConfigLoadResult {
     pub config: AppConfig,
     pub warning: Option<String>,
+    /// 保存してよいか。読み込めなかった元のファイルを退避できなかったときは、上書きして失わせないように`false`にする。
+    pub can_save: bool,
 }
 
 pub fn default_config_path() -> Option<PathBuf> {
@@ -164,6 +166,7 @@ pub fn load_config(path: &Path) -> ConfigLoadResult {
                 return ConfigLoadResult {
                     config: config.sanitized(),
                     warning: None,
+                    can_save: true,
                 };
             }
             Err(err) => {
@@ -174,6 +177,7 @@ pub fn load_config(path: &Path) -> ConfigLoadResult {
             return ConfigLoadResult {
                 config: AppConfig::default(),
                 warning: None,
+                can_save: true,
             };
         }
         Err(err) => format!("設定ファイルを読み込めなかったため初期設定で起動しました ({err})"),
@@ -181,16 +185,26 @@ pub fn load_config(path: &Path) -> ConfigLoadResult {
 
     // 初期設定での保存に上書きされる前に、元のファイルを別名で残す。
     let backup = with_suffix(path, ".bak");
-    let warning = match fs::rename(path, &backup) {
-        Ok(()) => format!(
-            "{problem}。元の設定は次のファイルに残しています: {}",
-            backup.display()
+    let (warning, can_save) = match fs::rename(path, &backup) {
+        Ok(()) => (
+            format!(
+                "{problem}。元の設定は次のファイルに残しています: {}",
+                backup.display()
+            ),
+            true,
         ),
-        Err(_) => problem,
+        Err(_) => (
+            format!(
+                "{problem}。元の設定を守るため、今回の設定の変更は保存しません。次のファイルを使っているソフトを閉じてから、本ツールを起動し直してください: {}",
+                path.display()
+            ),
+            false,
+        ),
     };
     ConfigLoadResult {
         config: AppConfig::default(),
         warning: Some(warning),
+        can_save,
     }
 }
 
@@ -460,6 +474,8 @@ mod tests {
         let loaded = load_config(&path);
         assert_eq!(loaded.config, AppConfig::default());
         assert!(loaded.warning.is_some_and(|w| !w.contains(".bak")));
+        assert!(!loaded.can_save);
+        assert_eq!(fs::read(&path).expect("read"), b"{ invalid json");
         let _ = fs::remove_dir_all(path.parent().expect("has parent"));
     }
 

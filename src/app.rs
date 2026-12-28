@@ -196,13 +196,16 @@ struct DrawSoundApp {
 
 impl DrawSoundApp {
     fn new(instance: SingleInstance) -> Self {
-        let config_path = default_config_path();
+        let mut config_path = default_config_path();
         let mut error_messages: Vec<String> = Vec::new();
 
         let mut config = if let Some(path) = config_path.as_deref() {
             let loaded = load_config(path);
             if let Some(warn) = loaded.warning {
                 error_messages.push(warn);
+            }
+            if !loaded.can_save {
+                config_path = None;
             }
             loaded.config
         } else {
@@ -1609,9 +1612,6 @@ impl eframe::App for DrawSoundApp {
             .shared
             .lock()
             .map(|mut g| {
-                if !audio_healthy && g.test_playing {
-                    g.test_playing = false;
-                }
                 if g.active_tool_changed_by_shortcut {
                     g.active_tool_changed_by_shortcut = false;
                     shortcut_switched_to = Some(g.active_tool_index);
@@ -2255,11 +2255,17 @@ fn spawn_monitor_thread(
             detector.set_paused(paused);
             detector.set_ignore_ui_cursor(ignore_ui_cursor);
             detector.set_suppress_with_keys(suppress_modifier_keys);
-            detector.set_test_playing(test_playing);
             detector.set_modulation(modulation);
 
             let audio_available = audio.is_healthy();
             detector.set_audio_available(audio_available);
+            // つなぎ直したときに、テスト再生がひとりでに再開しないようにする（R12）。
+            // 最小化中は操作ウィンドウの描画が止まるため、ここで解除する。
+            let test_playing = test_playing && audio_available;
+            if !audio_available && let Ok(mut guard) = shared.lock() {
+                guard.test_playing = false;
+            }
+            detector.set_test_playing(test_playing);
 
             let now_ms = start.elapsed().as_millis() as u64;
             let snapshot = monitor.poll(target_exe.as_deref(), now_ms);
