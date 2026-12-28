@@ -1,5 +1,6 @@
 use crate::audio_data::{
-    AudioClip, default_audio_clip, default_switch_clip, resolve_draw_loop, resolve_switch_sound,
+    AudioClip, MAX_SWITCH_SECONDS, default_audio_clip, default_switch_clip, load_audio_from_path,
+    load_draw_loop, resolve_draw_loop, resolve_switch_sound, single_dropped_audio_file,
 };
 use crate::audio_output::AudioHandle;
 use crate::config::{AppConfig, default_config_path, load_config, save_config};
@@ -16,6 +17,7 @@ use crate::update::Version;
 use crate::win_instance::SingleInstance;
 use crate::win_monitor::{
     WindowMonitor, is_escape_down, list_running_apps, pick_audio_file, poll_shortcut_keys,
+    read_cursor_pos,
 };
 use crate::win_update::{start_check, start_install};
 use eframe::egui;
@@ -32,6 +34,7 @@ const INPUT_BLOCKED_MESSAGE: &str = "対象のペイントソフトが管理者�
 pub const WINDOW_TITLE: &str = "Draw Sound Player";
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const UI_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
+const UI_FILE_DRAG_REPAINT_INTERVAL: Duration = Duration::from_millis(33);
 const UI_CAPTURE_REPAINT_INTERVAL: Duration = Duration::from_millis(16);
 const TAB_TRANSITION_DURATION: Duration = Duration::from_millis(200);
 const SUB_FADE_DURATION: Duration = Duration::from_millis(160);
@@ -167,7 +170,11 @@ pub fn run_gui(instance: SingleInstance) -> Result<(), eframe::Error> {
                 opts.zoom_with_keyboard = false;
                 opts.quit_shortcuts.clear();
             });
-            Ok(Box::new(DrawSoundApp::new(instance)))
+            let app = DrawSoundApp::new(instance);
+            if app.config.always_on_top {
+                app.apply_window_level(&cc.egui_ctx);
+            }
+            Ok(Box::new(app))
         }),
     )
 }
@@ -190,6 +197,8 @@ struct DrawSoundApp {
     stop_flag: Arc<AtomicBool>,
     monitor_thread: Option<JoinHandle<()>>,
     error_message: Option<String>,
+    /// ツール設定タブに表示中の切替効果音の欄。ファイルのドロップ先の判定に使う。
+    switch_sound_area: Option<egui::Rect>,
     update: UpdateState,
     instance: Option<SingleInstance>,
 }
@@ -309,6 +318,7 @@ impl DrawSoundApp {
             stop_flag,
             monitor_thread: Some(monitor_thread),
             error_message,
+            switch_sound_area: None,
             update: UpdateState::Checking(start_check()),
             instance: Some(instance),
         }
@@ -390,6 +400,15 @@ impl DrawSoundApp {
         {
             self.error_message = Some(err);
         }
+    }
+
+    fn apply_window_level(&self, ctx: &egui::Context) {
+        let level = if self.config.always_on_top {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
     }
 
     fn sync_tools_to_shared(&self) {
@@ -558,6 +577,76 @@ impl DrawSoundApp {
         self.set_active_switch_sound(SwitchSoundSetting::Custom(path));
     }
 
+    /// ドラッグ中・ドロップされたファイルを扱う。登録できないファイルでは、今の設定を変えない。
+    fn handle_file_drop(&mut self, ctx: &egui::Context) {
+        let (hovered, dropped) = ctx.input(|i| {
+            let hovered: Vec<PathBuf> = i
+                .raw
+                .hovered_files
+                .iter()
+                .filter_map(|file| file.path.clone())
+                .collect();
+            let dropped: Vec<PathBuf> = i
+                .raw
+                .dropped_files
+                .iter()
+                .map(|file| file.path().to_path_buf())
+                .collect();
+            (hovered, dropped)
+        });
+        // ドラッグ中はマウスの移動が届かないため、カーソルの位置はOSに尋ねる。
+        let switch_area = self
+            .switch_sound_area
+            .filter(|area| pointer_in_window(ctx).is_some_and(|pos| area.contains(pos)));
+
+        if !hovered.is_empty() {
+            ctx.request_repaint_after(UI_FILE_DRAG_REPAINT_INTERVAL);
+            let message = single_dropped_audio_file(&hovered).map(|_| {
+                let kind = if switch_area.is_some() {
+                    "切替効果音"
+                } else {
+                    "描画音源"
+                };
+                format!("「{}」の{kind}にする", self.config.active_tool().name)
+            });
+            show_drop_overlay(ctx, switch_area, message);
+        }
+        if dropped.is_empty() {
+            return;
+        }
+
+        self.stop_shortcut_capture();
+        let result = single_dropped_audio_file(&dropped).and_then(|path| {
+            if switch_area.is_some() {
+                load_audio_from_path(path, MAX_SWITCH_SECONDS)
+            } else {
+                load_draw_loop(path)
+            }
+            .map(|clip| (path.to_path_buf(), Arc::new(clip)))
+            .map_err(|err| err.to_string())
+        });
+        match result {
+            Ok((path, clip)) => {
+                let idx = self.config.active_tool_index;
+                if switch_area.is_some() {
+                    self.config.tools[idx].switch_sound = SwitchSoundSetting::Custom(path);
+                    self.loaded_tools[idx].switch_clip = Some(clip);
+                } else {
+                    self.config.tools[idx].custom_wav_path = Some(path);
+                    self.loaded_tools[idx].draw_clip = clip;
+                }
+                self.loaded_tools[idx].preset = self.config.tools[idx].clone();
+                if switch_area.is_none() {
+                    self.play_draw_sound_of(idx);
+                }
+                self.error_message = None;
+                self.sync_tools_to_shared();
+                self.persist_config();
+            }
+            Err(err) => self.error_message = Some(format!("{err}。音源は変更していません。")),
+        }
+    }
+
     fn try_set_active_shortcut(&mut self, candidate: Option<Shortcut>) {
         let idx = self.config.active_tool_index;
         match validate_shortcut_assignment(&self.config.tools, idx, candidate) {
@@ -712,9 +801,23 @@ impl DrawSoundApp {
     }
 
     fn ui_header(&mut self, ui: &mut egui::Ui, status: AppStatus, window_focused: bool) {
-        // 1段目：ステータスバッジ
+        // 1段目：ステータスバッジと最前面固定のトグル
         ui.horizontal(|ui| {
             show_status_pill(ui, status, window_focused);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let toggled = toggle_switch(ui, &mut self.config.always_on_top).changed();
+                ui.label(
+                    egui::RichText::new("最前面に固定")
+                        .size(12.0)
+                        .color(COLOR_TEXT_SECONDARY),
+                )
+                .on_hover_text("このウィンドウを、ほかのウィンドウの手前に表示し続けます");
+                if toggled {
+                    self.apply_window_level(ui.ctx());
+                    self.persist_config();
+                }
+            });
         });
 
         ui.add_space(10.0);
@@ -1441,7 +1544,7 @@ impl DrawSoundApp {
             subtle_divider(ui);
 
             // 4. 切替効果音（R11）
-            ui.vertical(|ui| {
+            let switch_section = ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 6.0;
                 form_field_label(ui, "切替効果音");
                 let (switch_name, switch_full_path) = self.current_switch_sound_label();
@@ -1471,6 +1574,7 @@ impl DrawSoundApp {
                     }
                 });
             });
+            self.switch_sound_area = Some(switch_section.response.rect.intersect(ui.clip_rect()));
         });
     }
 
@@ -1604,6 +1708,10 @@ impl eframe::App for DrawSoundApp {
             UI_REPAINT_INTERVAL
         };
         ui.ctx().request_repaint_after(repaint_interval);
+
+        self.handle_file_drop(ui.ctx());
+        // 欄を表示しているときだけ、この後の描画で入れ直す。
+        self.switch_sound_area = None;
 
         let audio_healthy = self.audio.is_healthy();
         let mut shortcut_switched_to: Option<usize> = None;
@@ -2365,6 +2473,54 @@ fn status_badge(
         ),
     };
     (status.label(), dot, bg, border, text)
+}
+
+fn pointer_in_window(ctx: &egui::Context) -> Option<egui::Pos2> {
+    let (x, y) = read_cursor_pos();
+    let origin = ctx.input(|i| i.viewport().inner_rect)?.min;
+    let on_screen = egui::pos2(x as f32, y as f32) / ctx.pixels_per_point();
+    Some((on_screen - origin).to_pos2())
+}
+
+/// ドラッグ中のファイルの登録先を示す。登録できないファイルなら、その理由を示す。
+fn show_drop_overlay(
+    ctx: &egui::Context,
+    switch_area: Option<egui::Rect>,
+    message: Result<String, String>,
+) {
+    let (text, fill, border, text_color) = match message {
+        Ok(text) => (text, COLOR_ACCENT_SOFT, COLOR_ACCENT, COLOR_ACCENT_TEXT),
+        Err(text) => (text, COLOR_DANGER_BG, COLOR_DANGER_TEXT, COLOR_DANGER_TEXT),
+    };
+    let painter = ctx.layer_painter(egui::LayerId::new(
+        egui::Order::Foreground,
+        egui::Id::unique("drop_overlay"),
+    ));
+    let window = ctx.content_rect();
+    let area = switch_area.map_or(window.shrink(6.0), |area| area.expand(6.0));
+    painter.rect(
+        area,
+        10.0,
+        fill.gamma_multiply(0.7),
+        egui::Stroke::new(2.0, border),
+        egui::StrokeKind::Inside,
+    );
+
+    let galley = painter.layout(
+        text,
+        egui::FontId::proportional(14.0),
+        text_color,
+        (window.width() - 72.0).max(120.0),
+    );
+    let label = egui::Rect::from_center_size(area.center(), galley.size() + egui::vec2(28.0, 18.0));
+    painter.rect(
+        label,
+        10.0,
+        COLOR_CARD_BG,
+        egui::Stroke::new(1.0, border),
+        egui::StrokeKind::Inside,
+    );
+    painter.galley(label.min + egui::vec2(14.0, 9.0), galley, text_color);
 }
 
 fn show_error_box(ui: &mut egui::Ui, message: &str, dismiss: Option<&mut bool>) {

@@ -17,7 +17,8 @@ use windows::Win32::System::Threading::{
     PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_SHIFT, VK_SPACE,
+    GetActiveWindow, GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_SHIFT,
+    VK_SPACE,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CURSOR_SHOWING, CURSORINFO, EnumWindows, GUI_INMENUMODE, GUI_INMOVESIZE, GUI_POPUPMENUMODE,
@@ -484,7 +485,8 @@ fn is_vk_down(vk: u16) -> bool {
     (state as u16 & 0x8000) != 0
 }
 
-fn read_cursor_pos() -> (i32, i32) {
+/// 画面上のカーソル位置（物理ピクセル）。
+pub fn read_cursor_pos() -> (i32, i32) {
     let mut pt = POINT::default();
     // SAFETY: 有効な POINT 構造体へのポインタを渡す。
     if unsafe { GetCursorPos(&mut pt) }.is_ok() {
@@ -510,6 +512,9 @@ pub fn pick_audio_file(title: &str) -> Option<std::path::PathBuf> {
 
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        // 操作ウィンドウを最前面に固定していても、ダイアログがその後ろに隠れないようにする。
+        // SAFETY: 引数はなく、このスレッドの前面ウィンドウを返すだけ。
+        hwndOwner: unsafe { GetActiveWindow() },
         lpstrFilter: PCWSTR(filter.as_ptr()),
         nFilterIndex: 1,
         lpstrFile: PWSTR(file_buf.as_mut_ptr()),
