@@ -24,6 +24,8 @@ pub struct AppConfig {
     #[serde(default = "default_true")]
     pub ignore_ui_cursor: bool,
     #[serde(default = "default_true")]
+    pub suppress_modifier_keys: bool,
+    #[serde(default = "default_true")]
     pub speed_volume_enabled: bool,
     #[serde(default = "default_speed_volume_strength")]
     pub speed_volume_strength: u8,
@@ -69,6 +71,7 @@ impl Default for AppConfig {
             custom_wav_path: None,
             volume_percent: DEFAULT_VOLUME_PERCENT,
             ignore_ui_cursor: true,
+            suppress_modifier_keys: true,
             speed_volume_enabled: true,
             speed_volume_strength: DEFAULT_SPEED_VOLUME_STRENGTH,
             speed_pitch_enabled: true,
@@ -261,6 +264,7 @@ mod tests {
             custom_wav_path: None,
             volume_percent: 65,
             ignore_ui_cursor: false,
+            suppress_modifier_keys: false,
             speed_volume_enabled: false,
             speed_volume_strength: 30,
             speed_pitch_enabled: true,
@@ -454,6 +458,24 @@ mod tests {
         let loaded = load_config(&path);
         assert_eq!(loaded.config, AppConfig::default());
         assert!(loaded.warning.is_some_and(|w| !w.contains(".bak")));
+        let _ = fs::remove_dir_all(path.parent().expect("has parent"));
+    }
+
+    #[test]
+    fn config_saved_before_new_settings_existed_gets_their_defaults() {
+        let path = unique_temp_path("older-version");
+        fs::create_dir_all(path.parent().expect("has parent")).expect("mkdir");
+        fs::write(
+            &path,
+            r#"{"volume_percent":35,"ignore_ui_cursor":false,"tools":[{"name":"Gペン"}]}"#,
+        )
+        .expect("write");
+
+        let loaded = load_config(&path);
+        assert!(loaded.warning.is_none());
+        assert_eq!(loaded.config.volume_percent, 35);
+        assert!(loaded.config.suppress_modifier_keys);
+
         let _ = fs::remove_dir_all(path.parent().expect("has parent"));
     }
 }

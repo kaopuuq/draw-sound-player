@@ -127,6 +127,7 @@ struct SharedMonitorState {
     target_exe: Option<String>,
     paused: bool,
     ignore_ui_cursor: bool,
+    suppress_modifier_keys: bool,
     test_playing: bool,
     capturing_shortcut: bool,
     modulation: ModulationSettings,
@@ -258,6 +259,7 @@ impl DrawSoundApp {
             target_exe: config.target_exe.clone(),
             paused: false,
             ignore_ui_cursor: config.ignore_ui_cursor,
+            suppress_modifier_keys: config.suppress_modifier_keys,
             test_playing: false,
             capturing_shortcut: false,
             modulation,
@@ -1514,6 +1516,22 @@ impl DrawSoundApp {
                 }
                 self.persist_config();
             }
+
+            subtle_divider(ui);
+
+            if labeled_toggle_row(
+                ui,
+                "Space / Alt / Ctrl 操作中は鳴らさない",
+                Some(
+                    "画面の移動・回転・拡大やスポイトなど、キーを押しながらの操作で音が鳴るのを防ぎます。",
+                ),
+                &mut self.config.suppress_modifier_keys,
+            ) {
+                if let Ok(mut guard) = self.shared.lock() {
+                    guard.suppress_modifier_keys = self.config.suppress_modifier_keys;
+                }
+                self.persist_config();
+            }
         });
     }
 }
@@ -2156,6 +2174,7 @@ fn spawn_monitor_thread(
                 target_exe,
                 paused,
                 ignore_ui_cursor,
+                suppress_modifier_keys,
                 test_playing,
                 capturing_shortcut,
                 modulation,
@@ -2168,6 +2187,7 @@ fn spawn_monitor_thread(
                         g.target_exe.clone(),
                         g.paused,
                         g.ignore_ui_cursor,
+                        g.suppress_modifier_keys,
                         g.test_playing,
                         g.capturing_shortcut,
                         g.modulation,
@@ -2179,6 +2199,7 @@ fn spawn_monitor_thread(
                     (
                         None,
                         false,
+                        true,
                         true,
                         false,
                         false,
@@ -2194,6 +2215,7 @@ fn spawn_monitor_thread(
             }
             detector.set_paused(paused);
             detector.set_ignore_ui_cursor(ignore_ui_cursor);
+            detector.set_suppress_with_keys(suppress_modifier_keys);
             detector.set_test_playing(test_playing);
             detector.set_modulation(modulation);
 
