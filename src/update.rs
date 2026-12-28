@@ -49,6 +49,45 @@ pub fn zip_url(version: Version) -> String {
     )
 }
 
+/// 配布用ZIPのSHA-256を書いたファイルのURL。
+pub fn checksum_url(version: Version) -> String {
+    format!("{}.sha256", zip_url(version))
+}
+
+/// `checksum_file`（`<64桁の16進数>  <ファイル名>`）に書かれた値と、ZIPのSHA-256が一致するかを確かめる。
+pub fn verify_checksum(checksum_file: &[u8], zip_sha256: [u8; 32]) -> Result<(), String> {
+    let expected = std::str::from_utf8(checksum_file)
+        .ok()
+        .and_then(|text| text.split_whitespace().next())
+        .and_then(parse_sha256)
+        .ok_or("ダウンロードしたファイルの確認に使う情報が壊れています")?;
+    if expected == zip_sha256 {
+        Ok(())
+    } else {
+        Err("ダウンロードしたファイルが、公開されているものと一致しません".to_string())
+    }
+}
+
+fn parse_sha256(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut hash = [0; 32];
+    for (i, byte) in hash.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&hex[i * 2..i * 2 + 2], 16).ok()?;
+    }
+    Some(hash)
+}
+
+/// `.exe`を置き換えられなかったときに表示する文。
+pub fn replace_error_message(err: &io::Error) -> String {
+    if err.kind() == io::ErrorKind::PermissionDenied {
+        "書き込めないフォルダにあるため、自動で更新できませんでした。アプリを別のフォルダ（デスクトップなど）へ移してからやり直すか、GitHub Releases から手動で更新してください".to_string()
+    } else {
+        format!("新しいバージョンへの置き換えに失敗しました ({err})")
+    }
+}
+
 /// 配布用ZIPから`.exe`を取り出す。
 pub fn extract_exe(zip: &[u8]) -> Result<Vec<u8>, String> {
     find_and_inflate(zip, EXE_NAME_IN_ZIP.as_bytes())
@@ -285,5 +324,59 @@ PK\x05\x06\x00\x00\x00\x00\x02\x00\x02\x00\x7b\x00\x00\x00\x73\x00\x00\x00\x00\x
         assert_eq!(fs::read(&exe).expect("read"), b"new");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    // "abc"のSHA-256（FIPS 180-2の例）。
+    const ABC_SHA256: [u8; 32] = [
+        0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40, 0xde, 0x5d, 0xae, 0x22,
+        0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17, 0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00,
+        0x15, 0xad,
+    ];
+    const ABC_HEX: &str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+
+    #[test]
+    fn checksum_url_matches_published_asset() {
+        assert_eq!(
+            checksum_url(version("v0.8.0")),
+            "https://github.com/kaopuuq/draw-sound-player/releases/download/v0.8.0/draw-sound-player-v0.8.0-windows-x64.zip.sha256"
+        );
+    }
+
+    #[test]
+    fn only_matching_checksum_is_accepted() {
+        for file in [
+            format!("{ABC_HEX}  draw-sound-player-v0.8.0-windows-x64.zip\n"),
+            format!("{}\r\n", ABC_HEX.to_uppercase()),
+        ] {
+            assert_eq!(verify_checksum(file.as_bytes(), ABC_SHA256), Ok(()));
+        }
+
+        let mut other = ABC_SHA256;
+        other[31] ^= 1;
+        assert!(verify_checksum(ABC_HEX.as_bytes(), other).is_err());
+    }
+
+    #[test]
+    fn broken_checksum_file_is_rejected() {
+        let too_long = format!("{ABC_HEX}00");
+        let not_hex = ABC_HEX.replace('b', "+");
+        for file in ["", "Not Found", &ABC_HEX[..62], &too_long, &not_hex] {
+            assert!(
+                verify_checksum(file.as_bytes(), ABC_SHA256).is_err(),
+                "{file}"
+            );
+        }
+        assert!(verify_checksum(b"\xff\xfe", ABC_SHA256).is_err());
+    }
+
+    #[test]
+    fn unwritable_folder_is_explained_with_what_to_do() {
+        let denied = replace_error_message(&io::ErrorKind::PermissionDenied.into());
+        assert!(denied.contains("書き込めないフォルダ"));
+        assert!(denied.contains("別のフォルダ"));
+        assert!(denied.contains("GitHub Releases"));
+
+        let other = replace_error_message(&io::ErrorKind::StorageFull.into());
+        assert!(!other.contains("書き込めないフォルダ"));
     }
 }
