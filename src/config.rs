@@ -331,4 +331,22 @@ mod tests {
 
         let _ = fs::remove_dir_all(path.parent().expect("has parent"));
     }
+
+    #[test]
+    fn config_is_saved_and_loaded_in_folder_with_japanese_and_spaces() {
+        let path = unique_temp_path("日本語 ユーザー 名");
+        let mut config = AppConfig {
+            target_exe: Some("ペイント ソフト.exe".to_string()),
+            ..AppConfig::default()
+        };
+        config.tools[0].custom_wav_path =
+            Some(PathBuf::from(r"C:\Users\山田 花子\音源\鉛筆 1.wav"));
+
+        save_config(&path, &config).expect("save should succeed");
+        let loaded = load_config(&path);
+        assert_eq!(loaded.config, config);
+        assert!(loaded.warning.is_none());
+
+        let _ = fs::remove_dir_all(path.parent().expect("has parent"));
+    }
 }

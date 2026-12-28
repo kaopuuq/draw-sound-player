@@ -4,7 +4,7 @@
 
 ## 全体像
 
-Windows 専用の軽量デスクトップツールとして Rust (Edition 2024) で構築している。OS 非依存のコアロジックと Windows 専用層（`#[cfg(windows)]`）を分離し、Linux 環境や CI でもコアロジックの単体テストと Windows ターゲットの型チェック・lint を実行できる構成としている。
+Windows 専用の軽量デスクトップツールとして Rust (Edition 2024) で構築している。OS 非依存のコアロジックと Windows 専用層（`#[cfg(windows)]`）を分離し、Linux 環境や CI でもコアロジックの単体テストと Windows ターゲットの型チェック・lint を実行できる構成としている。CI では、Linux での `./scripts/check` に加えて Windows でも `cargo test` を実行し、パスの扱いや実行中の `.exe` の置き換えなど、Windows でしか分からない動作を確かめる。CI の Windows には音声出力デバイスもペイントソフトもないため、それらが要る動作はテストに含めない。
 
 ### モジュール構成とデータの流れ
 
@@ -48,6 +48,10 @@ Windows 専用の軽量デスクトップツールとして Rust (Edition 2024) 
   - Windows 標準の WASAPI を通じて本ツール自身のプロセスから音声を出力するため、OBS で他アプリの音声と分離して取り込める。
 - **Windows OS 連携: `windows` クレート**
   - Microsoft 公式クレートであり、起動中アプリ一覧、最前面判定、マウス／ペン入力およびショートカットキー監視を Win32 API で直接扱えるため。
+
+### リリースビルドの設定
+
+`Cargo.toml` の `[profile.release]` で、配布する `.exe` を小さくするために `lto = "thin"`・`codegen-units = 1`・`strip = "symbols"` を指定する。すべてをまとめて最適化する `lto = "fat"` は、ビルド時間が伸びるため使わない。
 
 ## 設計の要点
 
