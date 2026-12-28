@@ -29,6 +29,8 @@ pub struct LoopPlayer {
     current_pan: f32,
     target_pan: f32,
     playing_requested: bool,
+    /// 再生開始位置を決める乱数の状態。`None`なら、止めた位置の続きから鳴らす。
+    start_random: Option<u64>,
     one_shots: Vec<OneShotVoice>,
 }
 
@@ -50,8 +52,16 @@ impl LoopPlayer {
             current_pan: 0.0,
             target_pan: 0.0,
             playing_requested: false,
+            start_random: None,
             one_shots: Vec::with_capacity(MAX_ONE_SHOTS),
         }
+    }
+
+    /// 無音から鳴らし始めるたびに、音源の中のばらばらな位置から始める。
+    pub fn with_random_start(mut self, seed: u64) -> Self {
+        // xorshiftは状態が0だと0しか出さない。
+        self.start_random = Some(seed.max(1));
+        self
     }
 
     pub fn set_playing(&mut self, playing: bool) {
@@ -114,6 +124,12 @@ impl LoopPlayer {
 
         for frame in out.chunks_mut(ch) {
             if self.playing_requested {
+                if self.fade_gain <= 0.0
+                    && let Some(state) = &mut self.start_random
+                {
+                    *state = xorshift(*state);
+                    self.position = (*state % frame_count as u64) as f64;
+                }
                 self.fade_gain = (self.fade_gain + fade_in_step).min(1.0);
             } else {
                 self.fade_gain = (self.fade_gain - fade_out_step).max(0.0);
@@ -200,6 +216,13 @@ impl LoopPlayer {
             }
         }
     }
+}
+
+fn xorshift(mut state: u64) -> u64 {
+    state ^= state << 13;
+    state ^= state >> 7;
+    state ^= state << 17;
+    state
 }
 
 fn approach(current: f32, target: f32, step: f32) -> f32 {
@@ -575,5 +598,54 @@ mod tests {
         let mut buf = [0.0; 5];
         player.render_interleaved(&mut buf, 1, 1000);
         assert!(buf.iter().all(|s| (s - 0.4).abs() < 1e-6));
+    }
+
+    /// 値がフレーム番号になっている音源。
+    fn numbered_clip(frames: usize) -> Arc<AudioClip> {
+        let samples = (0..frames).map(|i| i as f32 / frames as f32).collect();
+        Arc::new(AudioClip::from_interleaved(samples, 1, 1000).expect("clip"))
+    }
+
+    #[test]
+    fn each_stroke_starts_from_a_different_position_within_the_clip() {
+        let mut player = LoopPlayer::new(numbered_clip(1000), 1.0).with_random_start(1);
+        let mut starts = Vec::new();
+        for _ in 0..50 {
+            player.set_playing(true);
+            let mut first = [0.0; 1];
+            player.render_interleaved(&mut first, 1, 1000);
+            let start = first[0] / player.fade_gain() * 1000.0;
+            assert!((-0.01..=999.01).contains(&start), "{start}");
+            starts.push(start.round() as i32);
+
+            player.set_playing(false);
+            player.render_interleaved(&mut [0.0; 100], 1, 1000);
+            assert_eq!(player.fade_gain(), 0.0);
+        }
+        starts.sort_unstable();
+        // 前半と後半のどちらからも始まり、同じ位置に偏らない。
+        assert!(starts[10] < 500 && starts[40] > 500);
+        starts.dedup();
+        assert!(starts.len() > 40);
+    }
+
+    #[test]
+    fn resuming_during_fade_out_continues_without_jumping() {
+        let mut player = LoopPlayer::new(numbered_clip(1000), 1.0).with_random_start(7);
+        player.set_playing(true);
+        player.render_interleaved(&mut [0.0; 30], 1, 1000);
+        player.set_playing(false);
+        player.render_interleaved(&mut [0.0; 20], 1, 1000);
+        let before = player.position;
+        player.set_playing(true);
+        player.render_interleaved(&mut [0.0; 1], 1, 1000);
+        assert_eq!(player.position, (before + 1.0) % 1000.0);
+    }
+
+    #[test]
+    fn random_start_works_with_a_single_frame_clip_and_zero_seed() {
+        let mut player = LoopPlayer::new(constant_clip(0.5, 1, 1000), 1.0).with_random_start(0);
+        player.set_playing(true);
+        assert!((settled_output(&mut player) - 0.5).abs() < 1e-6);
     }
 }

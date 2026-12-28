@@ -22,6 +22,8 @@ pub const MAX_SWITCH_SECONDS: u32 = 10;
 const MAX_FILE_BYTES: u64 = 50 * 1024 * 1024;
 const SUPPORTED_SAMPLE_RATES: RangeInclusive<u32> = 4_000..=384_000;
 const MAX_CHANNELS: u16 = 8;
+/// ループの継ぎ目で、末尾を先頭に重ねる長さ。
+const LOOP_CROSSFADE_MS: usize = 20;
 /// MP3は変換時に前後へ短い無音が付くため、その分だけ上限を超えてもよいことにする。
 const MP3_PADDING_FRAMES: usize = 4 * 1152;
 
@@ -67,6 +69,28 @@ impl AudioClip {
 
     pub fn frame_count(&self) -> usize {
         self.samples.len() / usize::from(self.channels)
+    }
+
+    /// 末尾を先頭に重ねて、末尾から先頭へ途切れずにつながる音源にする。重ねた分だけ短くなる。
+    pub fn with_seamless_loop(mut self) -> Self {
+        let ch = usize::from(self.channels);
+        let frames = self.frame_count();
+        // 短い音源では、重ねる部分が全体の半分を超えないようにする。
+        let overlap = (self.sample_rate as usize * LOOP_CROSSFADE_MS / 1000).min(frames / 2);
+        let tail_start = (frames - overlap) * ch;
+        let (body, tail) = self.samples.split_at_mut(tail_start);
+        for (i, (head, tail)) in body
+            .chunks_exact_mut(ch)
+            .zip(tail.chunks_exact(ch))
+            .enumerate()
+        {
+            let t = i as f32 / overlap as f32;
+            for (h, &e) in head.iter_mut().zip(tail) {
+                *h = e + (*h - e) * t;
+            }
+        }
+        self.samples.truncate(tail_start);
+        self
     }
 
     pub fn stereo_frame(&self, frame_index: usize) -> (f32, f32) {
@@ -501,6 +525,15 @@ pub fn resolve_audio_source(custom_path: Option<&Path>) -> ResolvedAudio {
     }
 }
 
+/// 描画音源を読み込み、ループ再生に使える形にする。同梱の標準音源は、初めからつながっている。
+pub fn resolve_draw_loop(custom_path: Option<&Path>) -> ResolvedAudio {
+    let mut resolved = resolve_audio_source(custom_path);
+    if resolved.active_custom_path.is_some() {
+        resolved.clip = Arc::new(Arc::unwrap_or_clone(resolved.clip).with_seamless_loop());
+    }
+    resolved
+}
+
 #[derive(Debug, Clone)]
 pub struct ResolvedSwitchSound {
     pub clip: Option<Arc<AudioClip>>,
@@ -867,5 +900,78 @@ mod tests {
                 ));
             }
         }
+    }
+
+    fn mono_clip(samples: Vec<f32>, sample_rate: u32) -> AudioClip {
+        AudioClip::from_interleaved(samples, 1, sample_rate).expect("clip")
+    }
+
+    /// 末尾から先頭への折り返しも含めた、隣り合うフレームの差の最大値。
+    fn largest_step(clip: &AudioClip) -> f32 {
+        (0..clip.frame_count())
+            .map(|i| (clip.stereo_frame(i + 1).0 - clip.stereo_frame(i).0).abs())
+            .fold(0.0, f32::max)
+    }
+
+    #[test]
+    fn seam_of_a_cut_off_sound_becomes_continuous() {
+        // -0.9から0.9まで上がり続ける音。そのままつなぐと、折り返しで1.8の段差ができる。
+        let ramp: Vec<f32> = (0..1000).map(|i| -0.9 + 1.8 * i as f32 / 999.0).collect();
+        let original = mono_clip(ramp, 10_000);
+        assert!(largest_step(&original) > 1.7);
+
+        // 20ms = 200フレームかけて1.8を戻すので、1フレームあたり約0.009。
+        let looped = original.with_seamless_loop();
+        assert_eq!(looped.frame_count(), 800);
+        assert!(largest_step(&looped) < 0.02);
+    }
+
+    #[test]
+    fn seamless_loop_keeps_channels_apart_and_the_middle_untouched() {
+        let samples: Vec<f32> = (0..1000)
+            .flat_map(|i| [i as f32 / 1000.0, -i as f32 / 1000.0])
+            .collect();
+        let clip = AudioClip::from_interleaved(samples, 2, 10_000).expect("clip");
+        let looped = clip.clone().with_seamless_loop();
+        for i in 0..looped.frame_count() {
+            let (l, r) = looped.stereo_frame(i);
+            assert!((l + r).abs() < 1e-6);
+            if i >= 200 {
+                assert_eq!((l, r), clip.stereo_frame(i));
+            }
+        }
+    }
+
+    #[test]
+    fn very_short_sounds_can_be_looped() {
+        for frames in 1..=64 {
+            let looped = mono_clip(vec![0.5; frames], 44_100).with_seamless_loop();
+            assert_eq!(looped.frame_count(), frames - frames / 2);
+            assert!((0..looped.frame_count()).all(|i| looped.stereo_frame(i) == (0.5, 0.5)));
+        }
+    }
+
+    #[test]
+    fn only_custom_draw_sound_is_processed_for_looping() {
+        let default = resolve_draw_loop(None);
+        assert_eq!(
+            default.clip.frame_count(),
+            default_audio_clip().frame_count()
+        );
+
+        let missing = resolve_draw_loop(Some(Path::new("does-not-exist.wav")));
+        assert!(missing.fell_back_to_default);
+        assert!(missing.error_message.is_some());
+    }
+
+    #[test]
+    fn bundled_draw_sound_has_no_jump_at_the_seam() {
+        let clip = default_audio_clip();
+        let last = clip.frame_count() - 1;
+        let seam = (clip.stereo_frame(0).0 - clip.stereo_frame(last).0).abs();
+        let inside = (0..last)
+            .map(|i| (clip.stereo_frame(i + 1).0 - clip.stereo_frame(i).0).abs())
+            .fold(0.0, f32::max);
+        assert!(seam <= inside, "seam={seam}, inside={inside}");
     }
 }

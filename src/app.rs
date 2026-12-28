@@ -1,5 +1,5 @@
 use crate::audio_data::{
-    AudioClip, default_audio_clip, default_switch_clip, resolve_audio_source, resolve_switch_sound,
+    AudioClip, default_audio_clip, default_switch_clip, resolve_draw_loop, resolve_switch_sound,
 };
 use crate::audio_output::AudioHandle;
 use crate::config::{AppConfig, default_config_path, load_config, save_config};
@@ -212,7 +212,7 @@ impl DrawSoundApp {
         let mut config_modified = false;
         let mut loaded_tools = Vec::with_capacity(config.tools.len());
         for tool in &mut config.tools {
-            let resolved_draw = resolve_audio_source(tool.custom_wav_path.as_deref());
+            let resolved_draw = resolve_draw_loop(tool.custom_wav_path.as_deref());
             if resolved_draw.fell_back_to_default {
                 tool.custom_wav_path = None;
                 config_modified = true;
@@ -506,7 +506,7 @@ impl DrawSoundApp {
         };
 
         let idx = self.config.active_tool_index;
-        let resolved = resolve_audio_source(Some(&path));
+        let resolved = resolve_draw_loop(Some(&path));
 
         if resolved.fell_back_to_default {
             self.config.tools[idx].custom_wav_path = None;

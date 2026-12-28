@@ -10,7 +10,7 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// 再生への指示。出力ストリームを開き直しても引き継ぐ。
 struct Controls {
@@ -200,7 +200,10 @@ fn open_default_output(
         Arc::clone(&slot.clip)
     };
     let volume = f32::from_bits(controls.volume_bits.load(Ordering::Relaxed));
-    let player = LoopPlayer::new(clip, volume);
+    let seed = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(1, |elapsed| elapsed.as_nanos() as u64);
+    let player = LoopPlayer::new(clip, volume).with_random_start(seed);
     let controls = Arc::clone(controls);
 
     macro_rules! build_for {
