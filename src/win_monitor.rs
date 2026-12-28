@@ -1,13 +1,20 @@
 use crate::detector::InputSnapshot;
-use crate::platform::{RunningApp, exe_names_equal, normalize_running_apps};
+use crate::platform::{InputAccessTracker, RunningApp, exe_names_equal, normalize_running_apps};
 use crate::tools::{KeyPressSnapshot, ShortcutKey};
-use std::mem::size_of;
+use std::mem::{size_of, size_of_val};
 use std::path::Path;
 use std::time::{Duration, Instant};
-use windows::Win32::Foundation::{CloseHandle, HANDLE, HWND, LPARAM, POINT, RECT};
+use windows::Win32::Foundation::{
+    CloseHandle, ERROR_ACCESS_DENIED, HANDLE, HWND, LPARAM, POINT, RECT,
+};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::Security::{
+    GetSidSubAuthority, GetSidSubAuthorityCount, GetTokenInformation, TOKEN_MANDATORY_LABEL,
+    TOKEN_QUERY, TokenIntegrityLevel,
+};
 use windows::Win32::System::Threading::{
-    OpenProcess, PROCESS_NAME_FORMAT, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
+    GetCurrentProcess, OpenProcess, OpenProcessToken, PROCESS_NAME_FORMAT,
+    PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW,
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_CONTROL, VK_ESCAPE, VK_LBUTTON, VK_MENU, VK_SHIFT,
@@ -24,11 +31,11 @@ use windows::core::{BOOL, PCWSTR, PWSTR};
 
 const RUNNING_CHECK_INTERVAL: Duration = Duration::from_millis(500);
 
-struct ProcessHandleGuard(HANDLE);
+struct HandleGuard(HANDLE);
 
-impl Drop for ProcessHandleGuard {
+impl Drop for HandleGuard {
     fn drop(&mut self) {
-        // SAFETY: OpenProcess で取得した有効なハンドルを解放する。
+        // SAFETY: OpenProcess や OpenProcessToken で取得した有効なハンドルを解放する。
         unsafe {
             let _ = CloseHandle(self.0);
         }
@@ -84,6 +91,7 @@ pub struct WindowMonitor {
     cached_target_exe: Option<String>,
     cached_target_running: bool,
     ui_cursors: Vec<HCURSOR>,
+    input_access: InputAccessTracker,
 }
 
 impl Default for WindowMonitor {
@@ -99,7 +107,13 @@ impl WindowMonitor {
             cached_target_exe: None,
             cached_target_running: false,
             ui_cursors: load_system_ui_cursors(),
+            input_access: InputAccessTracker::default(),
         }
+    }
+
+    /// 対象ソフトがより強い権限で動いていて、ペンやキーの操作を読み取れないかどうか。
+    pub fn is_input_blocked(&self) -> bool {
+        self.input_access.is_blocked()
     }
 
     pub fn poll(&mut self, target_exe: Option<&str>, now_ms: u64) -> InputSnapshot {
@@ -112,6 +126,7 @@ impl WindowMonitor {
             self.cached_target_exe = target_exe.map(ToOwned::to_owned);
             self.last_running_check = None;
             self.cached_target_running = false;
+            self.input_access.reset();
         }
 
         let cursor_pos = read_cursor_pos();
@@ -149,6 +164,11 @@ impl WindowMonitor {
                 self.last_running_check = Some(Instant::now());
             }
         }
+        self.input_access.update(
+            fg_target_hwnd.and_then(process_id),
+            self.cached_target_running,
+            has_higher_integrity,
+        );
 
         let (
             left_button_down,
@@ -373,19 +393,62 @@ fn foreground_window_and_exe() -> Option<(HWND, String)> {
     Some((hwnd, exe))
 }
 
-fn exe_name_for_hwnd(hwnd: HWND) -> Option<String> {
+fn process_id(hwnd: HWND) -> Option<u32> {
     let mut pid: u32 = 0;
     // SAFETY: pid への有効なポインタを渡す。
     unsafe {
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
     }
-    if pid == 0 {
-        return None;
+    (pid != 0).then_some(pid)
+}
+
+/// `pid`が本ツールより高い整合性レベル（管理者権限など）で動いているかどうか。
+fn has_higher_integrity(pid: u32) -> bool {
+    // SAFETY: 読み取り専用権限でプロセスを開く。
+    let Ok(handle) = (unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }) else {
+        return false;
+    };
+    let process = HandleGuard(handle);
+    // SAFETY: 自プロセスの擬似ハンドルを返すだけで、解放は要らない。
+    let own = integrity_level(unsafe { GetCurrentProcess() });
+    match (integrity_level(process.0), own) {
+        (Ok(target), Ok(own)) => target > own,
+        // 強い権限のプロセスは、権限の情報を読むこと自体を拒む場合がある。
+        (Err(err), Ok(_)) => err.code() == ERROR_ACCESS_DENIED.to_hresult(),
+        (_, Err(_)) => false,
     }
+}
+
+fn integrity_level(process: HANDLE) -> windows::core::Result<u32> {
+    let mut token = HANDLE::default();
+    // SAFETY: 有効なプロセスハンドルと、ハンドルの書き込み先を渡す。
+    unsafe { OpenProcessToken(process, TOKEN_QUERY, &mut token) }?;
+    let token = HandleGuard(token);
+
+    // TOKEN_MANDATORY_LABEL と、それが指す SID が続けて書かれる。要素を u64 にして境界をそろえる。
+    let mut buf = [0u64; 32];
+    let mut written = 0;
+    // SAFETY: buf のポインタとバイト数を渡す。成功すると、ラベルの Sid は buf の中の有効な SID を指す。
+    unsafe {
+        GetTokenInformation(
+            token.0,
+            TokenIntegrityLevel,
+            Some(buf.as_mut_ptr().cast()),
+            size_of_val(&buf) as u32,
+            &mut written,
+        )?;
+        let sid = (*buf.as_ptr().cast::<TOKEN_MANDATORY_LABEL>()).Label.Sid;
+        let count = *GetSidSubAuthorityCount(sid);
+        Ok(*GetSidSubAuthority(sid, u32::from(count).saturating_sub(1)))
+    }
+}
+
+fn exe_name_for_hwnd(hwnd: HWND) -> Option<String> {
+    let pid = process_id(hwnd)?;
 
     // SAFETY: 読み取り専用権限でプロセスを開く。
     let handle = unsafe { OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) }.ok()?;
-    let _guard = ProcessHandleGuard(handle);
+    let _guard = HandleGuard(handle);
 
     let mut buf = vec![0u16; 1024];
     let mut size = buf.len() as u32;
@@ -466,4 +529,16 @@ pub fn pick_audio_file(title: &str) -> Option<std::path::PathBuf> {
     Some(std::path::PathBuf::from(OsString::from_wide(
         &file_buf[..len],
     )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn process_with_the_same_rights_is_not_reported_as_blocked() {
+        let own = integrity_level(unsafe { GetCurrentProcess() }).expect("integrity level");
+        assert!(own > 0);
+        assert!(!has_higher_integrity(std::process::id()));
+    }
 }
