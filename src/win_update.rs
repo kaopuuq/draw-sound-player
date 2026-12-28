@@ -20,7 +20,8 @@ use windows::core::{Error, HSTRING, PCWSTR, w};
 const HTTP_OK: u32 = 200;
 
 /// 新しいバージョンがあるかを裏で調べる。確認できなかったときも「なし」として扱う。
-pub fn start_check() -> Receiver<Option<Version>> {
+/// 結果をすぐ表示できるように、終わったら`ctx`の再描画を要求する。
+pub fn start_check(ctx: egui::Context) -> Receiver<Option<Version>> {
     let (tx, rx) = channel();
     thread::spawn(move || {
         let newer = current_version().and_then(|current| {
@@ -33,6 +34,7 @@ pub fn start_check() -> Receiver<Option<Version>> {
             remove_old_exe(&exe);
         }
         let _ = tx.send(newer);
+        ctx.request_repaint();
     });
     rx
 }

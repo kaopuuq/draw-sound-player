@@ -7,6 +7,7 @@ use crate::config::{AppConfig, default_config_path, load_config, save_config};
 use crate::detector::{
     AppStatus, DEFAULT_INACTIVITY_GRACE_MS, DrawingDetector, ModulationSettings,
 };
+use crate::pacing::{ACTIVE_POLL_INTERVAL, ShownState, ShownStateWatcher, poll_interval};
 use crate::platform::{RunningApp, exe_names_equal};
 use crate::tools::{
     CaptureStepResult, DEFAULT_TOOL_NAME, MAX_TOOL_VOLUME_PERCENT, Modifiers, Shortcut,
@@ -32,8 +33,6 @@ use std::time::{Duration, Instant};
 
 const INPUT_BLOCKED_MESSAGE: &str = "対象のペイントソフトが管理者権限で動いているため、ペンの動きを検知できません。ペイントソフトを通常の権限で開き直すか、このツールを一度閉じてから、右クリックの「管理者として実行」で開き直してください";
 pub const WINDOW_TITLE: &str = "Draw Sound Player";
-const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(10);
-const UI_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
 const UI_FILE_DRAG_REPAINT_INTERVAL: Duration = Duration::from_millis(33);
 const UI_CAPTURE_REPAINT_INTERVAL: Duration = Duration::from_millis(16);
 const TAB_TRANSITION_DURATION: Duration = Duration::from_millis(200);
@@ -170,7 +169,7 @@ pub fn run_gui(instance: SingleInstance) -> Result<(), eframe::Error> {
                 opts.zoom_with_keyboard = false;
                 opts.quit_shortcuts.clear();
             });
-            let app = DrawSoundApp::new(instance);
+            let app = DrawSoundApp::new(instance, &cc.egui_ctx);
             if app.config.always_on_top {
                 app.apply_window_level(&cc.egui_ctx);
             }
@@ -204,7 +203,7 @@ struct DrawSoundApp {
 }
 
 impl DrawSoundApp {
-    fn new(instance: SingleInstance) -> Self {
+    fn new(instance: SingleInstance, ctx: &egui::Context) -> Self {
         let mut config_path = default_config_path();
         let mut error_messages: Vec<String> = Vec::new();
 
@@ -291,6 +290,7 @@ impl DrawSoundApp {
             Arc::clone(&shared),
             Arc::clone(&audio),
             Arc::clone(&stop_flag),
+            ctx.clone(),
         );
 
         let running_apps = list_running_apps();
@@ -319,7 +319,7 @@ impl DrawSoundApp {
             monitor_thread: Some(monitor_thread),
             error_message,
             switch_sound_area: None,
-            update: UpdateState::Checking(start_check()),
+            update: UpdateState::Checking(start_check(ctx.clone())),
             instance: Some(instance),
         }
     }
@@ -399,6 +399,13 @@ impl DrawSoundApp {
             && let Err(err) = save_config(path, &self.config)
         {
             self.error_message = Some(err);
+        }
+    }
+
+    /// 監視スレッドが長い間隔で待っていても、操作ウィンドウでの変更をすぐ反映させる。
+    fn wake_monitor(&self) {
+        if let Some(handle) = &self.monitor_thread {
+            handle.thread().unpark();
         }
     }
 
@@ -1686,6 +1693,7 @@ impl Drop for DrawSoundApp {
     fn drop(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
         self.audio.set_playing(false);
+        self.wake_monitor();
         if let Some(handle) = self.monitor_thread.take() {
             let _ = handle.join();
         }
@@ -1702,12 +1710,9 @@ impl eframe::App for DrawSoundApp {
         let window_focused = ui.ctx().input(|i| i.focused);
         self.poll_shortcut_capture(window_focused);
 
-        let repaint_interval = if self.shortcut_capture.is_some() {
-            UI_CAPTURE_REPAINT_INTERVAL
-        } else {
-            UI_REPAINT_INTERVAL
-        };
-        ui.ctx().request_repaint_after(repaint_interval);
+        if self.shortcut_capture.is_some() {
+            ui.ctx().request_repaint_after(UI_CAPTURE_REPAINT_INTERVAL);
+        }
 
         self.handle_file_drop(ui.ctx());
         // 欄を表示しているときだけ、この後の描画で入れ直す。
@@ -1809,6 +1814,8 @@ impl eframe::App for DrawSoundApp {
                         }
                     });
             });
+
+        self.wake_monitor();
     }
 }
 
@@ -2308,6 +2315,7 @@ fn spawn_monitor_thread(
     shared: Arc<Mutex<SharedMonitorState>>,
     audio: Arc<AudioHandle>,
     stop_flag: Arc<AtomicBool>,
+    ctx: egui::Context,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
         let start = Instant::now();
@@ -2315,6 +2323,7 @@ fn spawn_monitor_thread(
         let mut detector = DrawingDetector::new(DEFAULT_INACTIVITY_GRACE_MS);
         let mut shortcut_watcher = ShortcutWatcher::new();
         let mut last_target: Option<String> = None;
+        let mut shown_state = ShownStateWatcher::default();
 
         while !stop_flag.load(Ordering::Relaxed) {
             let (
@@ -2409,6 +2418,11 @@ fn spawn_monitor_thread(
                 }
             }
 
+            let interval = poll_interval(
+                paused,
+                snapshot.target_running,
+                snapshot.target_is_foreground,
+            );
             let output = detector.update(snapshot);
 
             if output.should_play {
@@ -2420,7 +2434,25 @@ fn spawn_monitor_thread(
                 guard.input_blocked = monitor.is_input_blocked();
             }
 
-            thread::sleep(MONITOR_POLL_INTERVAL);
+            if shown_state.has_changed(ShownState {
+                status: output.status,
+                active_tool_index,
+                input_blocked: monitor.is_input_blocked(),
+                audio_connected: audio_available,
+                audio_error: if audio_available {
+                    None
+                } else {
+                    audio.error_message()
+                },
+            }) {
+                ctx.request_repaint();
+            }
+
+            if interval == ACTIVE_POLL_INTERVAL {
+                thread::sleep(interval);
+            } else {
+                thread::park_timeout(interval);
+            }
         }
     })
 }
