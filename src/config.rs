@@ -280,6 +280,7 @@ mod tests {
                         key: ShortcutKey::P,
                     }),
                     switch_sound: SwitchSoundSetting::Default,
+                    volume_percent: 80,
                 },
                 ToolPreset {
                     name: "水彩".to_string(),
@@ -289,6 +290,7 @@ mod tests {
                         key: ShortcutKey::B,
                     }),
                     switch_sound: SwitchSoundSetting::Custom(PathBuf::from("C:/sounds/swish.wav")),
+                    volume_percent: 150,
                 },
             ],
             active_tool_index: 1,
@@ -475,6 +477,7 @@ mod tests {
         assert!(loaded.warning.is_none());
         assert_eq!(loaded.config.volume_percent, 35);
         assert!(loaded.config.suppress_modifier_keys);
+        assert_eq!(loaded.config.tools[0].volume_percent, 100);
 
         let _ = fs::remove_dir_all(path.parent().expect("has parent"));
     }

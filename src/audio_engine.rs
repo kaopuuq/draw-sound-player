@@ -5,6 +5,7 @@ pub const FADE_IN_MS: f32 = 20.0;
 pub const FADE_OUT_MS: f32 = 80.0;
 const PARAM_SMOOTH_MS: f32 = 15.0;
 const MAX_ONE_SHOTS: usize = 4;
+const MAX_CLIP_GAIN: f32 = 2.0;
 
 #[derive(Debug, Clone)]
 struct OneShotVoice {
@@ -19,6 +20,8 @@ pub struct LoopPlayer {
     fade_gain: f32,
     current_volume: f32,
     target_volume: f32,
+    current_clip_gain: f32,
+    target_clip_gain: f32,
     current_speed_volume: f32,
     target_speed_volume: f32,
     current_playback_rate: f32,
@@ -38,6 +41,8 @@ impl LoopPlayer {
             fade_gain: 0.0,
             current_volume: vol,
             target_volume: vol,
+            current_clip_gain: 1.0,
+            target_clip_gain: 1.0,
             current_speed_volume: 1.0,
             target_speed_volume: 1.0,
             current_playback_rate: 1.0,
@@ -67,6 +72,15 @@ impl LoopPlayer {
         self.clip = clip;
         self.position = 0.0;
         self.fade_gain = 0.0;
+    }
+
+    /// ループ音源だけに掛ける倍率。鳴っていないときは次の再生に最初から反映し、
+    /// 鳴っているときは滑らかに変える。
+    pub fn set_clip_gain(&mut self, gain: f32) {
+        self.target_clip_gain = gain.clamp(0.0, MAX_CLIP_GAIN);
+        if self.fade_gain <= 0.0 {
+            self.current_clip_gain = self.target_clip_gain;
+        }
     }
 
     pub fn trigger_one_shot(&mut self, clip: Arc<AudioClip>) {
@@ -106,6 +120,8 @@ impl LoopPlayer {
             }
 
             self.current_volume = approach(self.current_volume, self.target_volume, param_step);
+            self.current_clip_gain =
+                approach(self.current_clip_gain, self.target_clip_gain, param_step);
 
             // フェードアウト中は直前の速度連動音量・再生速度・左右パンを維持し、
             // 停止直後の音量跳ね上がりや中央へのパン戻りを防ぐ。
@@ -134,7 +150,10 @@ impl LoopPlayer {
             if self.fade_gain > 0.0 || self.playing_requested {
                 let (l, r) = sample_linear_loop(&self.clip, self.position, frame_count);
                 let (pan_l, pan_r) = balance_pan_gains(self.current_pan);
-                let gain = self.fade_gain * self.current_volume * self.current_speed_volume;
+                let gain = self.fade_gain
+                    * self.current_volume
+                    * self.current_clip_gain
+                    * self.current_speed_volume;
                 mix_l += l * gain * pan_l;
                 mix_r += r * gain * pan_r;
 
@@ -498,5 +517,63 @@ mod tests {
         }
         // ピーク付近が 0.39 * 1.5 (=0.585) を超えて 2.5 倍ブーストされていることも確認
         assert!(buf.iter().copied().fold(0.0_f32, f32::max) > 0.7);
+    }
+
+    /// フェードインが終わった後の1フレームを返す。
+    fn settled_output(player: &mut LoopPlayer) -> f32 {
+        let mut buf = vec![0.0; 60];
+        player.render_interleaved(&mut buf, 1, 1000);
+        buf[59]
+    }
+
+    #[test]
+    fn output_is_product_of_master_volume_clip_gain_and_speed_volume() {
+        let mut player = LoopPlayer::new(constant_clip(0.5, 100, 1000), 0.5);
+        player.set_playing(true);
+        player.set_modulation(1.2, 1.0, 0.0);
+        player.set_clip_gain(1.5);
+        // 0.5 × 0.5 × 1.5 × 1.2 = 0.45
+        assert!((settled_output(&mut player) - 0.45).abs() < 1e-4);
+    }
+
+    #[test]
+    fn boosted_clip_never_exceeds_full_scale() {
+        for level in [1.0, -1.0] {
+            let mut player = LoopPlayer::new(constant_clip(level, 100, 1000), 1.0);
+            player.set_playing(true);
+            player.set_modulation(2.5, 1.0, 0.0);
+            player.set_clip_gain(2.0);
+            assert_eq!(settled_output(&mut player), level);
+        }
+    }
+
+    #[test]
+    fn clip_gain_change_is_smooth_while_playing_and_immediate_with_a_new_clip() {
+        let mut player = LoopPlayer::new(constant_clip(0.5, 100, 1000), 1.0);
+        player.set_playing(true);
+        settled_output(&mut player);
+
+        player.set_clip_gain(0.0);
+        let mut buf = [0.0; 30];
+        player.render_interleaved(&mut buf, 1, 1000);
+        assert!(buf[0] > 0.4, "急に無音にならない");
+        assert_eq!(buf[29], 0.0);
+
+        // 音源と一緒に変えたときは、前のツールの音量から動いていく音にならない。
+        player.set_clip(constant_clip(0.5, 100, 1000));
+        player.set_clip_gain(1.0);
+        let mut first = [0.0; 1];
+        player.render_interleaved(&mut first, 1, 1000);
+        assert!((first[0] - 0.5 * player.fade_gain()).abs() < 1e-6);
+    }
+
+    #[test]
+    fn clip_gain_does_not_change_one_shot_sound() {
+        let mut player = LoopPlayer::new(constant_clip(0.3, 100, 1000), 1.0);
+        player.set_clip_gain(0.0);
+        player.trigger_one_shot(constant_clip(0.4, 5, 1000));
+        let mut buf = [0.0; 5];
+        player.render_interleaved(&mut buf, 1, 1000);
+        assert!(buf.iter().all(|s| (s - 0.4).abs() < 1e-6));
     }
 }

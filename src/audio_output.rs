@@ -23,8 +23,10 @@ struct Controls {
     pending_one_shots: Mutex<Vec<Arc<AudioClip>>>,
 }
 
+/// 音源とその音量は、別々のツールのものが組み合わさらないようにまとめて渡す。
 struct ClipSlot {
     clip: Arc<AudioClip>,
+    gain: f32,
     changed: bool,
 }
 
@@ -36,7 +38,7 @@ pub struct AudioHandle {
 
 impl AudioHandle {
     /// 音声出力への接続を保つスレッドを始める。接続できたかどうかは`is_healthy`で分かる。
-    pub fn start(initial_clip: Arc<AudioClip>, initial_volume: f32) -> Self {
+    pub fn start(initial_clip: Arc<AudioClip>, clip_gain: f32, initial_volume: f32) -> Self {
         let controls = Arc::new(Controls {
             playing_requested: AtomicBool::new(false),
             volume_bits: AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits()),
@@ -45,6 +47,7 @@ impl AudioHandle {
             pan_bits: AtomicU32::new(0.0_f32.to_bits()),
             clip: Mutex::new(ClipSlot {
                 clip: initial_clip,
+                gain: clip_gain,
                 changed: false,
             }),
             pending_one_shots: Mutex::new(Vec::new()),
@@ -91,12 +94,19 @@ impl AudioHandle {
         controls.pan_bits.store(pan.to_bits(), Ordering::Relaxed);
     }
 
-    pub fn set_clip(&self, clip: Arc<AudioClip>) {
+    pub fn set_clip(&self, clip: Arc<AudioClip>, gain: f32) {
         if let Ok(mut slot) = self.controls.clip.lock() {
             *slot = ClipSlot {
                 clip,
+                gain,
                 changed: true,
             };
+        }
+    }
+
+    pub fn set_clip_gain(&self, gain: f32) {
+        if let Ok(mut slot) = self.controls.clip.lock() {
+            slot.gain = gain;
         }
     }
 
@@ -249,11 +259,12 @@ where
                     f32::from_bits(controls.pan_bits.load(Ordering::Relaxed)),
                 );
 
-                if let Ok(mut slot) = controls.clip.try_lock()
-                    && slot.changed
-                {
-                    slot.changed = false;
-                    player.set_clip(Arc::clone(&slot.clip));
+                if let Ok(mut slot) = controls.clip.try_lock() {
+                    if slot.changed {
+                        slot.changed = false;
+                        player.set_clip(Arc::clone(&slot.clip));
+                    }
+                    player.set_clip_gain(slot.gain);
                 }
 
                 if let Ok(mut guard) = controls.pending_one_shots.try_lock()
