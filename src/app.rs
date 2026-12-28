@@ -170,7 +170,11 @@ pub fn run_gui(instance: SingleInstance) -> Result<(), eframe::Error> {
                 opts.zoom_with_keyboard = false;
                 opts.quit_shortcuts.clear();
             });
-            Ok(Box::new(DrawSoundApp::new(instance)))
+            let app = DrawSoundApp::new(instance);
+            if app.config.always_on_top {
+                app.apply_window_level(&cc.egui_ctx);
+            }
+            Ok(Box::new(app))
         }),
     )
 }
@@ -393,6 +397,15 @@ impl DrawSoundApp {
         {
             self.error_message = Some(err);
         }
+    }
+
+    fn apply_window_level(&self, ctx: &egui::Context) {
+        let level = if self.config.always_on_top {
+            egui::WindowLevel::AlwaysOnTop
+        } else {
+            egui::WindowLevel::Normal
+        };
+        ctx.send_viewport_cmd(egui::ViewportCommand::WindowLevel(level));
     }
 
     fn sync_tools_to_shared(&self) {
@@ -785,9 +798,23 @@ impl DrawSoundApp {
     }
 
     fn ui_header(&mut self, ui: &mut egui::Ui, status: AppStatus, window_focused: bool) {
-        // 1段目：ステータスバッジ
+        // 1段目：ステータスバッジと最前面固定のトグル
         ui.horizontal(|ui| {
             show_status_pill(ui, status, window_focused);
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                ui.spacing_mut().item_spacing.x = 6.0;
+                let toggled = toggle_switch(ui, &mut self.config.always_on_top).changed();
+                ui.label(
+                    egui::RichText::new("最前面に固定")
+                        .size(12.0)
+                        .color(COLOR_TEXT_SECONDARY),
+                )
+                .on_hover_text("このウィンドウを、ほかのウィンドウの手前に表示し続けます");
+                if toggled {
+                    self.apply_window_level(ui.ctx());
+                    self.persist_config();
+                }
+            });
         });
 
         ui.add_space(10.0);

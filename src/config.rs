@@ -25,6 +25,8 @@ pub struct AppConfig {
     pub ignore_ui_cursor: bool,
     #[serde(default = "default_true")]
     pub suppress_modifier_keys: bool,
+    #[serde(default)]
+    pub always_on_top: bool,
     #[serde(default = "default_true")]
     pub speed_volume_enabled: bool,
     #[serde(default = "default_speed_volume_strength")]
@@ -72,6 +74,7 @@ impl Default for AppConfig {
             volume_percent: DEFAULT_VOLUME_PERCENT,
             ignore_ui_cursor: true,
             suppress_modifier_keys: true,
+            always_on_top: false,
             speed_volume_enabled: true,
             speed_volume_strength: DEFAULT_SPEED_VOLUME_STRENGTH,
             speed_pitch_enabled: true,
@@ -265,6 +268,7 @@ mod tests {
             volume_percent: 65,
             ignore_ui_cursor: false,
             suppress_modifier_keys: false,
+            always_on_top: true,
             speed_volume_enabled: false,
             speed_volume_strength: 30,
             speed_pitch_enabled: true,
@@ -477,6 +481,7 @@ mod tests {
         assert!(loaded.warning.is_none());
         assert_eq!(loaded.config.volume_percent, 35);
         assert!(loaded.config.suppress_modifier_keys);
+        assert!(!loaded.config.always_on_top);
         assert_eq!(loaded.config.tools[0].volume_percent, 100);
 
         let _ = fs::remove_dir_all(path.parent().expect("has parent"));
