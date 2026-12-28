@@ -254,4 +254,35 @@ PK\x05\x06\x00\x00\x00\x00\x02\x00\x02\x00\x7b\x00\x00\x00\x73\x00\x00\x00\x00\x
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn running_exe_can_be_replaced() {
+        let dir = temp_dir("更新 テスト");
+        let exe = dir.join("実行中 app.exe");
+        let system_root = std::env::var_os("SystemRoot").expect("SystemRoot");
+        fs::copy(
+            Path::new(&system_root).join("System32").join("cmd.exe"),
+            &exe,
+        )
+        .expect("copy cmd.exe");
+        // 標準入力を開いたままにして、置き換えの間ずっと実行中にする。
+        let mut running = std::process::Command::new(&exe)
+            .arg("/k")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn");
+
+        let replaced = replace_exe(&exe, b"new");
+        let still_running = running.try_wait().expect("try_wait").is_none();
+        let _ = running.kill();
+        let _ = running.wait();
+
+        replaced.expect("replace");
+        assert!(still_running);
+        assert_eq!(fs::read(&exe).expect("read"), b"new");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
