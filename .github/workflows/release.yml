@@ -63,6 +63,8 @@ jobs:
           }
 
           Compress-Archive -Path "$distDir/draw-sound-player.exe" -DestinationPath $zipName -Force
+          $hash = (Get-FileHash -Algorithm SHA256 -Path $zipName).Hash.ToLowerInvariant()
+          "$hash  $zipName" | Out-File -FilePath "$zipName.sha256" -Encoding ascii
           "zip_path=$zipName" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
       - name: アーティファクトをアップロード
@@ -117,4 +119,4 @@ jobs:
           2. ウィンドウ一覧から **``Draw Sound Player``** を選択すると、BGM や声と別トラックで音量調整できます。
           "@
           Set-Content -Path "release-notes.md" -Value $notes -Encoding utf8
-          gh release create $env:TAG $env:ZIP_PATH --title $env:TAG --notes-file release-notes.md
+          gh release create $env:TAG $env:ZIP_PATH "$($env:ZIP_PATH).sha256" --title $env:TAG --notes-file release-notes.md

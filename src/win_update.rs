@@ -1,6 +1,6 @@
 use crate::update::{
-    LATEST_RELEASE_URL, Version, current_version, extract_exe, newer_version, remove_old_exe,
-    replace_exe, zip_url,
+    LATEST_RELEASE_URL, Version, checksum_url, current_version, extract_exe, newer_version,
+    remove_old_exe, replace_error_message, replace_exe, verify_checksum, zip_url,
 };
 use eframe::egui;
 use std::ffi::c_void;
@@ -14,6 +14,7 @@ use windows::Win32::Networking::WinHttp::{
     WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
     WinHttpSendRequest, WinHttpSetOption,
 };
+use windows::Win32::Security::Cryptography::{BCRYPT_SHA256_ALG_HANDLE, BCryptHash};
 use windows::core::{Error, HSTRING, PCWSTR, w};
 
 const HTTP_OK: u32 = 200;
@@ -48,13 +49,27 @@ pub fn start_install(version: Version, ctx: egui::Context) -> Receiver<Result<Pa
 }
 
 fn install(version: Version) -> Result<PathBuf, String> {
-    let zip = HttpResponse::get(&zip_url(version), Redirect::Follow)
-        .and_then(|response| response.body())
-        .map_err(|err| format!("新しいバージョンのダウンロードに失敗しました ({err})"))?;
+    let download = |url: String| {
+        HttpResponse::get(&url, Redirect::Follow)
+            .and_then(|response| response.body())
+            .map_err(|err| format!("新しいバージョンのダウンロードに失敗しました ({err})"))
+    };
+    let checksum_file = download(checksum_url(version))?;
+    let zip = download(zip_url(version))?;
+    verify_checksum(&checksum_file, sha256(&zip)?)?;
     let new_exe = extract_exe(&zip)?;
     std::env::current_exe()
         .and_then(|exe| replace_exe(&exe, &new_exe).map(|()| exe))
-        .map_err(|err| format!("新しいバージョンへの置き換えに失敗しました ({err})"))
+        .map_err(|err| replace_error_message(&err))
+}
+
+fn sha256(data: &[u8]) -> Result<[u8; 32], String> {
+    let mut hash = [0; 32];
+    // SAFETY: 渡すスライスは呼び出しの間ずっと有効で、出力の長さはSHA-256の32バイトと一致する。
+    unsafe { BCryptHash(BCRYPT_SHA256_ALG_HANDLE, None, data, &mut hash) }
+        .ok()
+        .map_err(|err| format!("ダウンロードしたファイルを確認できませんでした ({err})"))?;
+    Ok(hash)
 }
 
 struct HttpHandle(*mut c_void);
@@ -207,5 +222,18 @@ impl HttpResponse {
             }
             body.extend_from_slice(&chunk[..read as usize]);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sha256_matches_published_test_vector() {
+        // FIPS 180-2の例。
+        let expected = b"ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad";
+        let hash = sha256(b"abc").expect("sha256");
+        assert_eq!(verify_checksum(expected, hash), Ok(()));
     }
 }
