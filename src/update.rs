@@ -112,7 +112,8 @@ pub fn remove_old_exe(exe: &Path) {
     let _ = fs::remove_file(with_suffix(exe, ".old"));
 }
 
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+/// パスの末尾に`suffix`を付けた、同じフォルダのパス。
+pub(crate) fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
     let mut name = path.as_os_str().to_owned();
     name.push(suffix);
     PathBuf::from(name)
