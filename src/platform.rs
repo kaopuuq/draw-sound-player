@@ -8,6 +8,38 @@ pub fn exe_names_equal(a: &str, b: &str) -> bool {
     a.trim().eq_ignore_ascii_case(b.trim())
 }
 
+/// 対象ソフトの入力を読めるかどうか。確かめるのはプロセスごとに1回だけで、対象ソフトが
+/// 最前面から外れても、終了するまで結果を覚えておく。
+#[derive(Debug, Default)]
+pub struct InputAccessTracker {
+    checked_pid: Option<u32>,
+    blocked: bool,
+}
+
+impl InputAccessTracker {
+    pub fn update(
+        &mut self,
+        foreground_target_pid: Option<u32>,
+        target_running: bool,
+        is_blocked: impl FnOnce(u32) -> bool,
+    ) {
+        if !target_running {
+            self.reset();
+        } else if foreground_target_pid.is_some() && foreground_target_pid != self.checked_pid {
+            self.blocked = foreground_target_pid.is_some_and(is_blocked);
+            self.checked_pid = foreground_target_pid;
+        }
+    }
+
+    pub fn reset(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn is_blocked(&self) -> bool {
+        self.blocked
+    }
+}
+
 pub fn normalize_running_apps(
     raw: Vec<RunningApp>,
     self_exe_name: Option<&str>,
@@ -102,5 +134,41 @@ mod tests {
                 },
             ]
         );
+    }
+
+    #[test]
+    fn blocked_target_stays_reported_while_the_user_looks_at_another_window() {
+        let mut tracker = InputAccessTracker::default();
+        assert!(!tracker.is_blocked());
+        tracker.update(Some(10), true, |pid| pid == 10);
+        assert!(tracker.is_blocked());
+
+        // 操作ウィンドウに切り替えると、対象ソフトは最前面から外れる。
+        tracker.update(None, true, |_| panic!("確かめ直す必要はない"));
+        assert!(tracker.is_blocked());
+        // 同じプロセスに戻っても、確かめ直さない。
+        tracker.update(Some(10), true, |_| panic!("確かめ直す必要はない"));
+        assert!(tracker.is_blocked());
+    }
+
+    #[test]
+    fn block_is_cleared_when_target_is_reopened_closed_or_changed() {
+        let blocked = || {
+            let mut tracker = InputAccessTracker::default();
+            tracker.update(Some(10), true, |_| true);
+            tracker
+        };
+
+        let mut reopened = blocked();
+        reopened.update(Some(11), true, |_| false);
+        assert!(!reopened.is_blocked());
+
+        let mut closed = blocked();
+        closed.update(None, false, |_| true);
+        assert!(!closed.is_blocked());
+
+        let mut changed = blocked();
+        changed.reset();
+        assert!(!changed.is_blocked());
     }
 }

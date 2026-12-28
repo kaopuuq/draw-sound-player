@@ -27,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+const INPUT_BLOCKED_MESSAGE: &str = "対象のペイントソフトが管理者権限で動いているため、ペンの動きを検知できません。ペイントソフトを通常の権限で開き直すか、このツールを一度閉じてから、右クリックの「管理者として実行」で開き直してください";
 pub const WINDOW_TITLE: &str = "Draw Sound Player";
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const UI_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
@@ -133,6 +134,7 @@ struct SharedMonitorState {
     active_tool_index: usize,
     active_tool_changed_by_shortcut: bool,
     status: AppStatus,
+    input_blocked: bool,
 }
 
 fn load_app_icon() -> Option<egui::IconData> {
@@ -266,6 +268,7 @@ impl DrawSoundApp {
             active_tool_index: active_idx,
             active_tool_changed_by_shortcut: false,
             status: initial_status,
+            input_blocked: false,
         }));
         let stop_flag = Arc::new(AtomicBool::new(false));
         let monitor_thread = spawn_monitor_thread(
@@ -796,7 +799,8 @@ impl DrawSoundApp {
 
     fn ui_errors(&mut self, ui: &mut egui::Ui) -> bool {
         let audio_error = self.audio.error_message();
-        let has_error = audio_error.is_some() || self.error_message.is_some();
+        let input_blocked = self.shared.lock().is_ok_and(|guard| guard.input_blocked);
+        let has_error = audio_error.is_some() || input_blocked || self.error_message.is_some();
         if has_error && !self.had_error {
             self.error_fade_start = Some(Instant::now());
         } else if !has_error {
@@ -827,6 +831,13 @@ impl DrawSoundApp {
             let mut shown = false;
             if let Some(err) = audio_error {
                 show_error_box(ui, &err, None);
+                shown = true;
+            }
+            if input_blocked {
+                if shown {
+                    ui.add_space(6.0);
+                }
+                show_error_box(ui, INPUT_BLOCKED_MESSAGE, None);
                 shown = true;
             }
             if let Some(err) = self.error_message.clone() {
@@ -2234,6 +2245,7 @@ fn spawn_monitor_thread(
             audio.set_playing(output.should_play);
             if let Ok(mut guard) = shared.lock() {
                 guard.status = output.status;
+                guard.input_blocked = monitor.is_input_blocked();
             }
 
             thread::sleep(MONITOR_POLL_INTERVAL);
