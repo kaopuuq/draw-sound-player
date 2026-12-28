@@ -2,8 +2,17 @@
 
 #[cfg(windows)]
 fn main() {
-    if let Err(err) = draw_sound_player::app::run_gui() {
-        eprintln!("アプリケーションの起動に失敗しました: {err}");
+    use draw_sound_player::{app, crash_log, win_instance};
+
+    crash_log::install_panic_hook();
+    let Some(instance) = win_instance::SingleInstance::acquire() else {
+        win_instance::show_running_window();
+        return;
+    };
+    if let Err(err) = app::run_gui(instance) {
+        let message = format!("アプリケーションの起動に失敗しました: {err}");
+        crash_log::record(&message);
+        eprintln!("{message}");
     }
 }
 

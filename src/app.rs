@@ -12,6 +12,7 @@ use crate::tools::{
     ShortcutWatcher, SwitchSoundSetting, ToolPreset, delete_tool, validate_shortcut_assignment,
 };
 use crate::update::Version;
+use crate::win_instance::SingleInstance;
 use crate::win_monitor::{
     WindowMonitor, is_escape_down, list_running_apps, pick_audio_file, poll_shortcut_keys,
 };
@@ -26,6 +27,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+pub const WINDOW_TITLE: &str = "Draw Sound Player";
 const MONITOR_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const UI_REPAINT_INTERVAL: Duration = Duration::from_millis(100);
 const UI_CAPTURE_REPAINT_INTERVAL: Duration = Duration::from_millis(16);
@@ -137,7 +139,7 @@ fn load_app_icon() -> Option<egui::IconData> {
     eframe::icon_data::from_png_bytes(APP_ICON_PNG).ok()
 }
 
-pub fn run_gui() -> Result<(), eframe::Error> {
+pub fn run_gui(instance: SingleInstance) -> Result<(), eframe::Error> {
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([450.0, 520.0])
         .with_min_inner_size([390.0, 380.0]);
@@ -151,7 +153,7 @@ pub fn run_gui() -> Result<(), eframe::Error> {
     };
 
     eframe::run_native(
-        "Draw Sound Player",
+        WINDOW_TITLE,
         native_options,
         Box::new(|cc| {
             install_japanese_font(&cc.egui_ctx);
@@ -161,7 +163,7 @@ pub fn run_gui() -> Result<(), eframe::Error> {
                 opts.zoom_with_keyboard = false;
                 opts.quit_shortcuts.clear();
             });
-            Ok(Box::new(DrawSoundApp::new()))
+            Ok(Box::new(DrawSoundApp::new(instance)))
         }),
     )
 }
@@ -186,10 +188,11 @@ struct DrawSoundApp {
     error_message: Option<String>,
     audio_error_message: Option<String>,
     update: UpdateState,
+    instance: Option<SingleInstance>,
 }
 
 impl DrawSoundApp {
-    fn new() -> Self {
+    fn new(instance: SingleInstance) -> Self {
         let config_path = default_config_path();
         let mut error_messages: Vec<String> = Vec::new();
 
@@ -297,6 +300,7 @@ impl DrawSoundApp {
             error_message,
             audio_error_message,
             update: UpdateState::Checking(start_check()),
+            instance: Some(instance),
         }
     }
 
@@ -595,9 +599,12 @@ impl DrawSoundApp {
             UpdateState::Installing(version, rx) => match rx.try_recv() {
                 Ok(Ok(exe)) => {
                     self.update = UpdateState::None;
+                    // 新しいアプリが二重起動とみなされないよう、起動する前に手放す。
+                    self.instance = None;
                     match Command::new(exe).spawn() {
                         Ok(_) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
                         Err(err) => {
+                            self.instance = SingleInstance::acquire();
                             self.error_message = Some(format!(
                                 "更新しましたが、再起動に失敗しました。アプリを開き直してください ({err})"
                             ));
