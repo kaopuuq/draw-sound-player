@@ -1,205 +1,262 @@
 use crate::audio_data::AudioClip;
 use crate::audio_engine::LoopPlayer;
+use crate::audio_link::{LinkBackend, LinkEvent, LinkStatus, keep_connected};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{
-    FromSample, I24, OutputCallbackInfo, SampleFormat, SizedSample, Stream, StreamConfig, U24,
+    ErrorKind, FromSample, I24, OutputCallbackInfo, SampleFormat, SizedSample, Stream,
+    StreamConfig, U24,
 };
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
 use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+/// 再生への指示。出力ストリームを開き直しても引き継ぐ。
+struct Controls {
+    playing_requested: AtomicBool,
+    volume_bits: AtomicU32,
+    speed_volume_bits: AtomicU32,
+    playback_rate_bits: AtomicU32,
+    pan_bits: AtomicU32,
+    clip: Mutex<ClipSlot>,
+    pending_one_shots: Mutex<Vec<Arc<AudioClip>>>,
+}
+
+struct ClipSlot {
+    clip: Arc<AudioClip>,
+    changed: bool,
+}
 
 pub struct AudioHandle {
-    playing_requested: Arc<AtomicBool>,
-    volume_bits: Arc<AtomicU32>,
-    speed_volume_bits: Arc<AtomicU32>,
-    playback_rate_bits: Arc<AtomicU32>,
-    pan_bits: Arc<AtomicU32>,
-    pending_clip: Arc<Mutex<Option<Arc<AudioClip>>>>,
-    pending_one_shots: Arc<Mutex<Vec<Arc<AudioClip>>>>,
-    healthy: Arc<AtomicBool>,
-    stream_error: Arc<Mutex<Option<String>>>,
-    _stream: Stream,
+    controls: Arc<Controls>,
+    status: Arc<LinkStatus>,
+    events: Sender<LinkEvent>,
 }
 
 impl AudioHandle {
-    pub fn start(initial_clip: Arc<AudioClip>, initial_volume: f32) -> Result<Self, String> {
-        let host = cpal::default_host();
-        let device = host
-            .default_output_device()
-            .ok_or_else(|| "音声出力デバイスが見つかりません".to_string())?;
-        let supported_config = device
-            .default_output_config()
-            .map_err(|err| format!("音声出力の設定を取得できませんでした: {err}"))?;
+    /// 音声出力への接続を保つスレッドを始める。接続できたかどうかは`is_healthy`で分かる。
+    pub fn start(initial_clip: Arc<AudioClip>, initial_volume: f32) -> Self {
+        let controls = Arc::new(Controls {
+            playing_requested: AtomicBool::new(false),
+            volume_bits: AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits()),
+            speed_volume_bits: AtomicU32::new(1.0_f32.to_bits()),
+            playback_rate_bits: AtomicU32::new(1.0_f32.to_bits()),
+            pan_bits: AtomicU32::new(0.0_f32.to_bits()),
+            clip: Mutex::new(ClipSlot {
+                clip: initial_clip,
+                changed: false,
+            }),
+            pending_one_shots: Mutex::new(Vec::new()),
+        });
+        let status = Arc::new(LinkStatus::default());
+        let (events, received) = mpsc::channel();
 
-        let sample_format = supported_config.sample_format();
-        let config: StreamConfig = supported_config.into();
-        let channels = config.channels;
-        let sample_rate = config.sample_rate;
-
-        let playing_requested = Arc::new(AtomicBool::new(false));
-        let volume_bits = Arc::new(AtomicU32::new(initial_volume.clamp(0.0, 1.0).to_bits()));
-        let speed_volume_bits = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
-        let playback_rate_bits = Arc::new(AtomicU32::new(1.0_f32.to_bits()));
-        let pan_bits = Arc::new(AtomicU32::new(0.0_f32.to_bits()));
-        let pending_clip: Arc<Mutex<Option<Arc<AudioClip>>>> = Arc::new(Mutex::new(None));
-        let pending_one_shots: Arc<Mutex<Vec<Arc<AudioClip>>>> = Arc::new(Mutex::new(Vec::new()));
-        let healthy = Arc::new(AtomicBool::new(true));
-        let stream_error: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
-
-        let shared_params = StreamSharedParams {
-            playing_requested: Arc::clone(&playing_requested),
-            volume_bits: Arc::clone(&volume_bits),
-            speed_volume_bits: Arc::clone(&speed_volume_bits),
-            playback_rate_bits: Arc::clone(&playback_rate_bits),
-            pan_bits: Arc::clone(&pan_bits),
-            pending_clip: Arc::clone(&pending_clip),
-            pending_one_shots: Arc::clone(&pending_one_shots),
-            healthy: Arc::clone(&healthy),
-            stream_error: Arc::clone(&stream_error),
+        let mut backend = CpalBackend {
+            controls: Arc::clone(&controls),
+            events: events.clone(),
+            received,
+            started_at: Instant::now(),
         };
+        let link_status = Arc::clone(&status);
+        thread::spawn(move || keep_connected(&mut backend, &link_status));
 
-        macro_rules! build_for {
-            ($ty:ty) => {
-                build_typed_stream::<$ty>(
-                    &device,
-                    config,
-                    channels,
-                    sample_rate,
-                    initial_clip,
-                    initial_volume,
-                    shared_params,
-                )?
-            };
+        Self {
+            controls,
+            status,
+            events,
         }
-
-        let stream = match sample_format {
-            SampleFormat::I8 => build_for!(i8),
-            SampleFormat::I16 => build_for!(i16),
-            SampleFormat::I24 => build_for!(I24),
-            SampleFormat::I32 => build_for!(i32),
-            SampleFormat::I64 => build_for!(i64),
-            SampleFormat::U8 => build_for!(u8),
-            SampleFormat::U16 => build_for!(u16),
-            SampleFormat::U24 => build_for!(U24),
-            SampleFormat::U32 => build_for!(u32),
-            SampleFormat::U64 => build_for!(u64),
-            SampleFormat::F32 => build_for!(f32),
-            SampleFormat::F64 => build_for!(f64),
-            other => {
-                return Err(format!("非対応の音声出力形式です: {other:?}"));
-            }
-        };
-
-        stream
-            .play()
-            .map_err(|err| format!("音声出力ストリームを開始できませんでした: {err}"))?;
-
-        Ok(Self {
-            playing_requested,
-            volume_bits,
-            speed_volume_bits,
-            playback_rate_bits,
-            pan_bits,
-            pending_clip,
-            pending_one_shots,
-            healthy,
-            stream_error,
-            _stream: stream,
-        })
     }
 
     pub fn set_playing(&self, playing: bool) {
-        self.playing_requested.store(playing, Ordering::Relaxed);
+        self.controls
+            .playing_requested
+            .store(playing, Ordering::Relaxed);
     }
 
     pub fn set_volume(&self, volume: f32) {
-        self.volume_bits
+        self.controls
+            .volume_bits
             .store(volume.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed);
     }
 
     pub fn set_modulation(&self, speed_volume_gain: f32, playback_rate: f32, pan: f32) {
-        self.speed_volume_bits
+        let controls = &self.controls;
+        controls
+            .speed_volume_bits
             .store(speed_volume_gain.to_bits(), Ordering::Relaxed);
-        self.playback_rate_bits
+        controls
+            .playback_rate_bits
             .store(playback_rate.to_bits(), Ordering::Relaxed);
-        self.pan_bits.store(pan.to_bits(), Ordering::Relaxed);
+        controls.pan_bits.store(pan.to_bits(), Ordering::Relaxed);
     }
 
     pub fn set_clip(&self, clip: Arc<AudioClip>) {
-        if let Ok(mut guard) = self.pending_clip.lock() {
-            *guard = Some(clip);
+        if let Ok(mut slot) = self.controls.clip.lock() {
+            *slot = ClipSlot {
+                clip,
+                changed: true,
+            };
         }
     }
 
     pub fn play_one_shot(&self, clip: Arc<AudioClip>) {
-        if let Ok(mut guard) = self.pending_one_shots.lock() {
+        if let Ok(mut guard) = self.controls.pending_one_shots.lock() {
             guard.push(clip);
         }
     }
 
     pub fn is_healthy(&self) -> bool {
-        self.healthy.load(Ordering::Relaxed)
+        self.status.is_connected()
     }
 
-    pub fn take_stream_error(&self) -> Option<String> {
-        self.stream_error.lock().ok().and_then(|mut g| g.take())
+    pub fn error_message(&self) -> Option<String> {
+        self.status.error_message()
     }
 }
 
-struct StreamSharedParams {
-    playing_requested: Arc<AtomicBool>,
-    volume_bits: Arc<AtomicU32>,
-    speed_volume_bits: Arc<AtomicU32>,
-    playback_rate_bits: Arc<AtomicU32>,
-    pan_bits: Arc<AtomicU32>,
-    pending_clip: Arc<Mutex<Option<Arc<AudioClip>>>>,
-    pending_one_shots: Arc<Mutex<Vec<Arc<AudioClip>>>>,
-    healthy: Arc<AtomicBool>,
-    stream_error: Arc<Mutex<Option<String>>>,
+impl Drop for AudioHandle {
+    fn drop(&mut self) {
+        let _ = self.events.send(LinkEvent::Stop);
+    }
+}
+
+struct CpalBackend {
+    controls: Arc<Controls>,
+    events: Sender<LinkEvent>,
+    received: Receiver<LinkEvent>,
+    started_at: Instant,
+}
+
+impl LinkBackend for CpalBackend {
+    type Stream = Stream;
+
+    fn open(&mut self, generation: u64) -> Result<Stream, String> {
+        let events = self.events.clone();
+        open_default_output(&self.controls, move |err: cpal::Error| {
+            // 音が途切れただけで、ストリームは動き続けている。
+            if matches!(
+                err.kind(),
+                ErrorKind::Xrun | ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied
+            ) {
+                return;
+            }
+            let _ = events.send(LinkEvent::Failed {
+                generation,
+                message: format!("音声出力でエラーが発生しました: {err}"),
+            });
+        })
+    }
+
+    fn wait(&mut self, timeout: Option<Duration>) -> LinkEvent {
+        match timeout {
+            None => self.received.recv().unwrap_or(LinkEvent::Stop),
+            Some(timeout) => match self.received.recv_timeout(timeout) {
+                Ok(event) => event,
+                Err(RecvTimeoutError::Timeout) => LinkEvent::TimedOut,
+                Err(RecvTimeoutError::Disconnected) => LinkEvent::Stop,
+            },
+        }
+    }
+
+    fn now(&self) -> Duration {
+        self.started_at.elapsed()
+    }
+}
+
+fn open_default_output(
+    controls: &Arc<Controls>,
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
+) -> Result<Stream, String> {
+    let device = cpal::default_host()
+        .default_output_device()
+        .ok_or_else(|| "音声出力デバイスが見つかりません".to_string())?;
+    let supported_config = device
+        .default_output_config()
+        .map_err(|err| format!("音声出力の設定を取得できませんでした: {err}"))?;
+    let sample_format = supported_config.sample_format();
+    let config: StreamConfig = supported_config.into();
+
+    // 途切れている間に頼まれた効果音を、つながった時にまとめて鳴らさない。
+    if let Ok(mut guard) = controls.pending_one_shots.lock() {
+        guard.clear();
+    }
+    let clip = {
+        let mut slot = controls
+            .clip
+            .lock()
+            .map_err(|_| "音源を取得できませんでした".to_string())?;
+        slot.changed = false;
+        Arc::clone(&slot.clip)
+    };
+    let volume = f32::from_bits(controls.volume_bits.load(Ordering::Relaxed));
+    let player = LoopPlayer::new(clip, volume);
+    let controls = Arc::clone(controls);
+
+    macro_rules! build_for {
+        ($ty:ty) => {
+            build_typed_stream::<$ty>(&device, config, player, controls, on_error)?
+        };
+    }
+
+    let stream = match sample_format {
+        SampleFormat::I8 => build_for!(i8),
+        SampleFormat::I16 => build_for!(i16),
+        SampleFormat::I24 => build_for!(I24),
+        SampleFormat::I32 => build_for!(i32),
+        SampleFormat::I64 => build_for!(i64),
+        SampleFormat::U8 => build_for!(u8),
+        SampleFormat::U16 => build_for!(u16),
+        SampleFormat::U24 => build_for!(U24),
+        SampleFormat::U32 => build_for!(u32),
+        SampleFormat::U64 => build_for!(u64),
+        SampleFormat::F32 => build_for!(f32),
+        SampleFormat::F64 => build_for!(f64),
+        other => {
+            return Err(format!("非対応の音声出力形式です: {other:?}"));
+        }
+    };
+
+    stream
+        .play()
+        .map_err(|err| format!("音声出力ストリームを開始できませんでした: {err}"))?;
+    Ok(stream)
 }
 
 fn build_typed_stream<T>(
     device: &cpal::Device,
     config: StreamConfig,
-    channels: u16,
-    sample_rate: u32,
-    initial_clip: Arc<AudioClip>,
-    initial_volume: f32,
-    params: StreamSharedParams,
+    mut player: LoopPlayer,
+    controls: Arc<Controls>,
+    on_error: impl FnMut(cpal::Error) + Send + 'static,
 ) -> Result<Stream, String>
 where
     T: SizedSample + FromSample<f32>,
 {
-    let mut player = LoopPlayer::new(initial_clip, initial_volume);
+    let channels = config.channels;
+    let sample_rate = config.sample_rate;
     let mut scratch: Vec<f32> = Vec::with_capacity(4096);
-
-    let err_slot = Arc::clone(&params.stream_error);
-    let healthy_flag = Arc::clone(&params.healthy);
-    let err_fn = move |err: cpal::Error| {
-        healthy_flag.store(false, Ordering::Relaxed);
-        if let Ok(mut guard) = err_slot.lock() {
-            *guard = Some(format!("音声出力でエラーが発生しました: {err}"));
-        }
-    };
 
     device
         .build_output_stream(
             config,
             move |data: &mut [T], _: &OutputCallbackInfo| {
-                player.set_playing(params.playing_requested.load(Ordering::Relaxed));
-                player.set_volume(f32::from_bits(params.volume_bits.load(Ordering::Relaxed)));
+                player.set_playing(controls.playing_requested.load(Ordering::Relaxed));
+                player.set_volume(f32::from_bits(controls.volume_bits.load(Ordering::Relaxed)));
                 player.set_modulation(
-                    f32::from_bits(params.speed_volume_bits.load(Ordering::Relaxed)),
-                    f32::from_bits(params.playback_rate_bits.load(Ordering::Relaxed)),
-                    f32::from_bits(params.pan_bits.load(Ordering::Relaxed)),
+                    f32::from_bits(controls.speed_volume_bits.load(Ordering::Relaxed)),
+                    f32::from_bits(controls.playback_rate_bits.load(Ordering::Relaxed)),
+                    f32::from_bits(controls.pan_bits.load(Ordering::Relaxed)),
                 );
 
-                if let Ok(mut guard) = params.pending_clip.try_lock()
-                    && let Some(new_clip) = guard.take()
+                if let Ok(mut slot) = controls.clip.try_lock()
+                    && slot.changed
                 {
-                    player.set_clip(new_clip);
+                    slot.changed = false;
+                    player.set_clip(Arc::clone(&slot.clip));
                 }
 
-                if let Ok(mut guard) = params.pending_one_shots.try_lock()
+                if let Ok(mut guard) = controls.pending_one_shots.try_lock()
                     && !guard.is_empty()
                 {
                     for sfx in guard.drain(..) {
@@ -217,7 +274,7 @@ where
                     *dst = T::from_sample(src);
                 }
             },
-            err_fn,
+            on_error,
             None,
         )
         .map_err(|err| format!("音声出力ストリームの作成に失敗しました: {err}"))

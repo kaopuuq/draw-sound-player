@@ -1,5 +1,6 @@
 pub mod audio_data;
 pub mod audio_engine;
+pub mod audio_link;
 pub mod config;
 pub mod crash_log;
 pub mod detector;

@@ -181,12 +181,11 @@ struct DrawSoundApp {
     shortcut_capture: Option<ShortcutCapture>,
     capture_preview_modifier: Option<String>,
     running_apps: Vec<RunningApp>,
-    audio: Option<Arc<AudioHandle>>,
+    audio: Arc<AudioHandle>,
     shared: Arc<Mutex<SharedMonitorState>>,
     stop_flag: Arc<AtomicBool>,
     monitor_thread: Option<JoinHandle<()>>,
     error_message: Option<String>,
-    audio_error_message: Option<String>,
     update: UpdateState,
     instance: Option<SingleInstance>,
 }
@@ -244,11 +243,7 @@ impl DrawSoundApp {
         config.active_tool_index = active_idx;
 
         let initial_clip = Arc::clone(&loaded_tools[active_idx].draw_clip);
-        let (audio, audio_error_message) =
-            match AudioHandle::start(initial_clip, config.volume_gain()) {
-                Ok(handle) => (Some(Arc::new(handle)), None),
-                Err(err) => (None, Some(err)),
-            };
+        let audio = Arc::new(AudioHandle::start(initial_clip, config.volume_gain()));
 
         let initial_status = if config.target_exe.is_some() {
             AppStatus::WaitingForTargetApp
@@ -270,8 +265,11 @@ impl DrawSoundApp {
             status: initial_status,
         }));
         let stop_flag = Arc::new(AtomicBool::new(false));
-        let monitor_thread =
-            spawn_monitor_thread(Arc::clone(&shared), audio.clone(), Arc::clone(&stop_flag));
+        let monitor_thread = spawn_monitor_thread(
+            Arc::clone(&shared),
+            Arc::clone(&audio),
+            Arc::clone(&stop_flag),
+        );
 
         let running_apps = list_running_apps();
         let error_message = if error_messages.is_empty() {
@@ -298,7 +296,6 @@ impl DrawSoundApp {
             stop_flag,
             monitor_thread: Some(monitor_thread),
             error_message,
-            audio_error_message,
             update: UpdateState::Checking(start_check()),
             instance: Some(instance),
         }
@@ -440,14 +437,13 @@ impl DrawSoundApp {
         }
         self.sync_tools_to_shared();
 
-        if let Some(audio) = &self.audio {
-            audio.set_clip(Arc::clone(&self.loaded_tools[new_idx].draw_clip));
-            if !paused
-                && audio.is_healthy()
-                && let Some(sfx) = &self.loaded_tools[new_idx].switch_clip
-            {
-                audio.play_one_shot(Arc::clone(sfx));
-            }
+        self.audio
+            .set_clip(Arc::clone(&self.loaded_tools[new_idx].draw_clip));
+        if !paused
+            && self.audio.is_healthy()
+            && let Some(sfx) = &self.loaded_tools[new_idx].switch_clip
+        {
+            self.audio.play_one_shot(Arc::clone(sfx));
         }
         self.persist_config();
     }
@@ -478,9 +474,8 @@ impl DrawSoundApp {
                 self.loaded_tools.remove(delete_idx);
                 self.config.active_tool_index = next_active;
                 self.sync_tools_to_shared();
-                if let Some(audio) = &self.audio {
-                    audio.set_clip(Arc::clone(&self.loaded_tools[next_active].draw_clip));
-                }
+                self.audio
+                    .set_clip(Arc::clone(&self.loaded_tools[next_active].draw_clip));
                 self.error_message = None;
                 self.persist_config();
             }
@@ -498,9 +493,7 @@ impl DrawSoundApp {
 
         let idx = self.config.active_tool_index;
         let resolved = resolve_audio_source(Some(&path));
-        if let Some(audio) = &self.audio {
-            audio.set_clip(Arc::clone(&resolved.clip));
-        }
+        self.audio.set_clip(Arc::clone(&resolved.clip));
 
         if resolved.fell_back_to_default {
             self.config.tools[idx].custom_wav_path = None;
@@ -519,9 +512,7 @@ impl DrawSoundApp {
         self.stop_shortcut_capture();
         let idx = self.config.active_tool_index;
         let clip = default_audio_clip();
-        if let Some(audio) = &self.audio {
-            audio.set_clip(Arc::clone(&clip));
-        }
+        self.audio.set_clip(Arc::clone(&clip));
         self.config.tools[idx].custom_wav_path = None;
         self.loaded_tools[idx].preset = self.config.tools[idx].clone();
         self.loaded_tools[idx].draw_clip = clip;
@@ -572,11 +563,8 @@ impl DrawSoundApp {
             guard.paused = paused;
             is_test_playing = guard.test_playing;
         }
-        if paused
-            && !is_test_playing
-            && let Some(audio) = &self.audio
-        {
-            audio.set_playing(false);
+        if paused && !is_test_playing {
+            self.audio.set_playing(false);
         }
     }
 
@@ -584,8 +572,8 @@ impl DrawSoundApp {
         if let Ok(mut guard) = self.shared.lock() {
             guard.test_playing = enabled;
         }
-        if !enabled && let Some(audio) = &self.audio {
-            audio.set_playing(false);
+        if !enabled {
+            self.audio.set_playing(false);
         }
     }
 
@@ -804,7 +792,8 @@ impl DrawSoundApp {
     }
 
     fn ui_errors(&mut self, ui: &mut egui::Ui) -> bool {
-        let has_error = self.audio_error_message.is_some() || self.error_message.is_some();
+        let audio_error = self.audio.error_message();
+        let has_error = audio_error.is_some() || self.error_message.is_some();
         if has_error && !self.had_error {
             self.error_fade_start = Some(Instant::now());
         } else if !has_error {
@@ -833,7 +822,7 @@ impl DrawSoundApp {
         ui.scope(|ui| {
             ui.multiply_opacity(opacity);
             let mut shown = false;
-            if let Some(err) = self.audio_error_message.clone() {
+            if let Some(err) = audio_error {
                 show_error_box(ui, &err, None);
                 shown = true;
             }
@@ -1058,9 +1047,7 @@ impl DrawSoundApp {
                 let slider_resp = ui.add(egui::Slider::new(&mut vol, 0..=100).suffix("%"));
                 if slider_resp.changed() {
                     self.config.volume_percent = vol;
-                    if let Some(audio) = &self.audio {
-                        audio.set_volume(self.config.volume_gain());
-                    }
+                    self.audio.set_volume(self.config.volume_gain());
                 }
                 if slider_resp.drag_stopped() || (slider_resp.changed() && !slider_resp.dragged()) {
                     self.persist_config();
@@ -1523,9 +1510,7 @@ impl DrawSoundApp {
 impl Drop for DrawSoundApp {
     fn drop(&mut self) {
         self.stop_flag.store(true, Ordering::Relaxed);
-        if let Some(audio) = &self.audio {
-            audio.set_playing(false);
-        }
+        self.audio.set_playing(false);
         if let Some(handle) = self.monitor_thread.take() {
             let _ = handle.join();
         }
@@ -1549,13 +1534,7 @@ impl eframe::App for DrawSoundApp {
         };
         ui.ctx().request_repaint_after(repaint_interval);
 
-        if let Some(audio) = &self.audio
-            && let Some(err) = audio.take_stream_error()
-        {
-            self.audio_error_message = Some(err);
-        }
-
-        let audio_healthy = self.audio.as_ref().is_some_and(|h| h.is_healthy());
+        let audio_healthy = self.audio.is_healthy();
         let mut shortcut_switched_to: Option<usize> = None;
 
         let (status, paused, test_playing) = self
@@ -2151,7 +2130,7 @@ fn file_name_label(path: &Path) -> String {
 
 fn spawn_monitor_thread(
     shared: Arc<Mutex<SharedMonitorState>>,
-    audio: Option<Arc<AudioHandle>>,
+    audio: Arc<AudioHandle>,
     stop_flag: Arc<AtomicBool>,
 ) -> JoinHandle<()> {
     thread::spawn(move || {
@@ -2207,7 +2186,7 @@ fn spawn_monitor_thread(
             detector.set_test_playing(test_playing);
             detector.set_modulation(modulation);
 
-            let audio_available = audio.as_ref().is_some_and(|h| h.is_healthy());
+            let audio_available = audio.is_healthy();
             detector.set_audio_available(audio_available);
 
             let now_ms = start.elapsed().as_millis() as u64;
@@ -2229,11 +2208,9 @@ fn spawn_monitor_thread(
                 &key_snapshot,
             ) && let Some(new_tool) = tools_snapshot.get(new_idx)
             {
-                if let Some(audio_handle) = &audio {
-                    audio_handle.set_clip(Arc::clone(&new_tool.draw_clip));
-                    if audio_available && let Some(sfx) = &new_tool.switch_clip {
-                        audio_handle.play_one_shot(Arc::clone(sfx));
-                    }
+                audio.set_clip(Arc::clone(&new_tool.draw_clip));
+                if audio_available && let Some(sfx) = &new_tool.switch_clip {
+                    audio.play_one_shot(Arc::clone(sfx));
                 }
                 if let Ok(mut guard) = shared.lock()
                     && new_idx < guard.tools.len()
@@ -2245,16 +2222,10 @@ fn spawn_monitor_thread(
 
             let output = detector.update(snapshot);
 
-            if let Some(audio_handle) = &audio {
-                if output.should_play {
-                    audio_handle.set_modulation(
-                        output.speed_volume_gain,
-                        output.playback_rate,
-                        output.pan,
-                    );
-                }
-                audio_handle.set_playing(output.should_play);
+            if output.should_play {
+                audio.set_modulation(output.speed_volume_gain, output.playback_rate, output.pan);
             }
+            audio.set_playing(output.should_play);
             if let Ok(mut guard) = shared.lock() {
                 guard.status = output.status;
             }
